@@ -1,4 +1,5 @@
 import type { Calendar } from '@yourdav/shared'
+import { currentLocale } from '../i18n.js'
 import type { CalendarSortOrder } from '../stores/settings.js'
 
 // Orders calendars per the user's sort setting. 'server' keeps the incoming
@@ -9,9 +10,9 @@ export function sortCalendars<T extends Pick<Calendar, 'displayName'>>(
 ): T[] {
   switch (order) {
     case 'name-asc':
-      return [...calendars].sort((a, b) => a.displayName.localeCompare(b.displayName))
+      return [...calendars].sort((a, b) => a.displayName.localeCompare(b.displayName, currentLocale()))
     case 'name-desc':
-      return [...calendars].sort((a, b) => b.displayName.localeCompare(a.displayName))
+      return [...calendars].sort((a, b) => b.displayName.localeCompare(a.displayName, currentLocale()))
     case 'server':
     default:
       return calendars
