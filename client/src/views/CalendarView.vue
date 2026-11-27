@@ -1216,6 +1216,17 @@ watch(enabledSubscriptionIds, (ids, oldIds) => {
   font-size: 0.85rem;
   padding: 0.5rem 0.7rem;
 }
+/* French labels ("Nouveau", "Importer", "Imprimer") don't fit on one row. */
+:global(html:lang(fr) .sidebar__actions) {
+  flex-wrap: wrap;
+}
+:global(html:lang(fr) .sidebar__new) {
+  flex-basis: 100%;
+}
+:global(html:lang(fr) .sidebar__import),
+:global(html:lang(fr) .sidebar__print) {
+  flex: 1;
+}
 .sidebar__brand {
   display: flex;
   align-items: center;
