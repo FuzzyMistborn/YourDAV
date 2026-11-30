@@ -9,9 +9,9 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@fastify/rate-limit": "^11.2.2",
+    "@fastify/rate-limit": "^11.3.0",
     "@fastify/secure-session": "^8.4.2",
-    "@fastify/static": "^10.1.12",
+    "@fastify/static": "^11.0.0",
     "@touch4it/ical-timezones": "^1.9.0",
     "@yourdav/shared": "*",
     "better-sqlite3": "^13.2.0",
@@ -20,14 +20,14 @@
     "ical.js": "^2.1.0",
     "luxon": "^3.5.0",
     "tsdav": "^2.5.1",
-    "undici": "^8.13.0",
+    "undici": "^8.13.1",
     "xml-js": "1.6.11"
   },
   "devDependencies": {
     "@types/better-sqlite3": "^9.6.0",
     "@types/luxon": "^3.7.6",
-    "@types/node": "^26.6.6",
+    "@types/node": "^26.6.11",
     "tsx": "^4.23.15",
-    "vitest": "^5.1.1"
+    "vitest": "^5.1.2"
   }
 }
