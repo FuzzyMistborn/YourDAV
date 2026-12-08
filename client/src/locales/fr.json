@@ -555,5 +555,14 @@
     "recurrenceEnd": "La date de fin de la récurrence doit être égale ou postérieure à la date de début.",
     "reminders": "Les rappels doivent se situer entre 0 minute et 4 semaines avant l'événement.",
     "weekday": "Sélectionnez au moins un jour de la semaine."
+  },
+  "weekdayAbbrev": {
+    "sun": "Di",
+    "mon": "Lu",
+    "tue": "Ma",
+    "wed": "Me",
+    "thu": "Je",
+    "fri": "Ve",
+    "sat": "Sa"
   }
 }

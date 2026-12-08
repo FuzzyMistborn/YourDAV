@@ -2,7 +2,7 @@
 import type { AlarmFields, Calendar, CalendarObject, EventFields } from '@yourdav/shared'
 import { DateTime } from 'luxon'
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
-import { t, weekdayName } from '../i18n.js'
+import { t, weekdayAbbrev, weekdayName } from '../i18n.js'
 import { sortCalendars } from '../lib/calendarSort.js'
 import { reminderPresets } from '../lib/reminders.js'
 import { useSessionStore } from '../stores/session.js'
@@ -53,12 +53,11 @@ const REPEAT_BY_FREQ: Record<string, RepeatOption> = {
 }
 const WEEKDAY_CODES = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'] as const
 type WeekdayCode = (typeof WEEKDAY_CODES)[number]
-// Names come from Intl in the active language: the two-letter buttons
-// ("Su", "Di"), the short names in the repeat summary ("Sun", "dim."), and
-// the style the "on the Nth weekday" option uses (see repeat.monthlyWeekdayStyle).
+// The two-letter buttons ("Su", "Di") come from the catalog. The short names in
+// the repeat summary ("Sun", "dim.") and the "on the Nth weekday" option (see
+// repeat.monthlyWeekdayStyle) come from Intl in the active language.
 function weekdayButtonLabel(code: WeekdayCode): string {
-  const name = weekdayName(WEEKDAY_CODES.indexOf(code))
-  return name.charAt(0).toLocaleUpperCase() + name.charAt(1)
+  return weekdayAbbrev(WEEKDAY_CODES.indexOf(code))
 }
 function weekdayShortName(code: WeekdayCode): string {
   return weekdayName(WEEKDAY_CODES.indexOf(code))

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { currentLocale, i18n, LANGUAGES, regionalDefaults, setLocale, t } from './i18n.js'
+import { currentLocale, i18n, LANGUAGES, regionalDefaults, setLocale, t, weekdayAbbrev } from './i18n.js'
 import { LANGUAGE_REGISTRY } from './languages.js'
 
 afterEach(async () => {
@@ -26,5 +26,14 @@ describe('setLocale', () => {
     expect(currentLocale()).toBe(other)
     expect(i18n.global.t('common.cancel')).not.toBe('')
     expect(t('common.cancel')).toBe(i18n.global.t('common.cancel'))
+  })
+})
+
+describe('weekdayAbbrev', () => {
+  it('follows the active language, starting at Sunday', async () => {
+    const week = () => Array.from({ length: 7 }, (_, i) => weekdayAbbrev(i))
+    expect(week()).toEqual(['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'])
+    await setLocale('fr')
+    expect(week()).toEqual(['Di', 'Lu', 'Ma', 'Me', 'Je', 'Ve', 'Sa'])
   })
 })

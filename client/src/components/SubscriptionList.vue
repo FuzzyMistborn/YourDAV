@@ -58,15 +58,23 @@ const addedCountryCodes = computed(
   ),
 )
 
-// The server lists countries by their English name; show them in the active
-// language instead when the browser knows it.
+// The server lists countries by their English name; other languages show the
+// browser's translation when it has one.
 function countryName(c: { code: string; name: string }): string {
+  if (currentLocale() === 'en') return c.name
   try {
     return new Intl.DisplayNames([currentLocale()], { type: 'region' }).of(c.code) ?? c.name
   } catch {
     return c.name
   }
 }
+
+// Sorted by the name shown, which for a translation differs from the server's order.
+const sortedCountries = computed(() =>
+  countries.value
+    .map((c) => ({ code: c.code, label: countryName(c) }))
+    .sort((a, b) => a.label.localeCompare(b.label, currentLocale())),
+)
 
 async function toggleHolidays(): Promise<void> {
   addingHolidays.value = !addingHolidays.value
@@ -160,8 +168,8 @@ function confirmRemove(): void {
     <form v-if="addingHolidays" class="subscription-list__form" @submit.prevent="submitHolidays">
       <select v-model="selectedCountry" required :aria-label="$t('common.country')">
         <option value="" disabled>{{ countriesError ? $t('subscriptions.countriesFailed') : $t('subscriptions.chooseCountry') }}</option>
-        <option v-for="c in countries" :key="c.code" :value="c.code" :disabled="addedCountryCodes.has(c.code)">
-          {{ countryName(c) }}
+        <option v-for="c in sortedCountries" :key="c.code" :value="c.code" :disabled="addedCountryCodes.has(c.code)">
+          {{ c.label }}
         </option>
       </select>
       <label class="subscription-list__check">

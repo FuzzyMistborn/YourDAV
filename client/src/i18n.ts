@@ -111,6 +111,16 @@ export function regionalDefaults(locale: Locale = currentLocale()): RegionalDefa
   return REGISTRY[locale]?.regional ?? LANGUAGE_REGISTRY[FALLBACK].regional
 }
 
+const WEEKDAY_KEYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'] as const
+
+/**
+ * Compact weekday label ("Su", "Di") for 0 = Sunday .. 6 = Saturday. From the
+ * catalog: cutting an Intl name short is ambiguous or meaningless in many languages.
+ */
+export function weekdayAbbrev(index: number): string {
+  return t(`weekdayAbbrev.${WEEKDAY_KEYS[index]}`)
+}
+
 /** Weekday name for 0 = Sunday .. 6 = Saturday, in the active language (`style` as in Intl.DateTimeFormat). */
 export function weekdayName(index: number, style: 'long' | 'short' | 'narrow' = 'short'): string {
   // 2023-01-01 was a Sunday.
