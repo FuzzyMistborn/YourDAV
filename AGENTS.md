@@ -28,10 +28,11 @@ hand.
   throws `ContactNotFoundError` (confirmed with a `HEAD` -- tsdav only says
   "incomplete response"), the PUT route turns it into a 412, and
   `deleteCard` treats a 404 as already done. Browser-tested against Baikal by
-  editing the card behind the open editor. **Not covered**: contact
-  move/copy, batch group/delete and merge still just show the 412 message
-  ("Reload and try again") and leave the stale etag cached until the next
-  reload; event drag/resize conflicts reuse the calendar dialog but only the
+  editing the card behind the open editor. Move/copy,
+  merge and batch actions have no such dialog: the contacts store reloads the
+  affected books on a 412 so a retry sends current etags (a merge conflict also
+  closes the dialog, which holds the old cards). **Not covered**: batch
+  group changes report only a failed count; event drag/resize conflicts reuse the calendar dialog but only the
   edit-dialog path was driven in a browser.
 - **`GET /api/calendars/:id/sync`** — `DavCalendarStore.syncCalendar()` is
   implemented but no route exposes it and it's never been tested against a

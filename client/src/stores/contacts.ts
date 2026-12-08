@@ -68,6 +68,11 @@ function errorMessage(err: unknown, fallback: string): string {
   return err instanceof ApiRequestError || err instanceof Error ? err.message : fallback
 }
 
+/** A move, copy or merge lost the etag race. The book has already been reloaded. */
+export class ContactConflictError extends Error {}
+
+const isConflict = (err: unknown): boolean => err instanceof ApiRequestError && err.status === 412
+
 export const useContactsStore = defineStore('contacts', () => {
   const settings = useSettingsStore()
   const addressBooks = ref<AddressBook[]>([])
@@ -293,6 +298,16 @@ export const useContactsStore = defineStore('contacts', () => {
   }
 
   async function transferContact(contact: Contact, targetBookId: string, mode: 'move' | 'copy'): Promise<Contact> {
+    try {
+      return await sendTransfer(contact, targetBookId, mode)
+    } catch (err) {
+      if (!isConflict(err)) throw err
+      await loadContacts(contact.addressBookId, true)
+      throw new ContactConflictError(t('contacts.conflictReloaded'))
+    }
+  }
+
+  async function sendTransfer(contact: Contact, targetBookId: string, mode: 'move' | 'copy'): Promise<Contact> {
     const created = await api.transferContact(contact.addressBookId, {
       href: contact.href,
       etag: contact.etag,
@@ -313,11 +328,25 @@ export const useContactsStore = defineStore('contacts', () => {
    * fails the survivor has already been updated, so say so rather than hiding it.
    */
   async function mergeContacts(survivor: Contact, other: Contact, input: ContactInput): Promise<Contact> {
-    const updated = await updateContact(survivor, input)
+    const reload = () =>
+      Promise.all([...new Set([survivor.addressBookId, other.addressBookId])].map((id) => loadContacts(id, true)))
+
+    let updated: Contact
+    try {
+      updated = await updateContact(survivor, input)
+    } catch (err) {
+      if (!isConflict(err)) throw err
+      await reload()
+      throw new ContactConflictError(t('contacts.conflictReloaded'))
+    }
     try {
       await deleteContact(other)
     } catch (err) {
-      throw new Error(t('contacts.mergedDeleteFailed', { error: errorMessage(err, t('contacts.unknownError')) }))
+      const conflict = isConflict(err)
+      if (conflict) await reload()
+      const reason = conflict ? t('contacts.conflictReloaded') : errorMessage(err, t('contacts.unknownError'))
+      const Failure = conflict ? ContactConflictError : Error
+      throw new Failure(t('contacts.mergedDeleteFailed', { error: reason }))
     }
     selectedId.value = updated.id
     return updated
@@ -352,14 +381,18 @@ export const useContactsStore = defineStore('contacts', () => {
 
   async function eachContact(list: Contact[], fn: (c: Contact) => Promise<unknown>): Promise<BatchResult> {
     const result: BatchResult = { done: 0, failed: 0 }
+    const stale = new Set<string>()
     for (const c of list) {
       try {
         await fn(c)
         result.done++
-      } catch {
+      } catch (err) {
         result.failed++
+        if (isConflict(err)) stale.add(c.addressBookId)
       }
     }
+    // So that retrying the ones that failed sends current etags.
+    await Promise.all([...stale].map((id) => loadContacts(id, true)))
     return result
   }
 
@@ -368,7 +401,7 @@ export const useContactsStore = defineStore('contacts', () => {
   }
 
   function transferContacts(list: Contact[], targetBookId: string, mode: 'move' | 'copy'): Promise<BatchResult> {
-    return eachContact(list, (c) => transferContact(c, targetBookId, mode))
+    return eachContact(list, (c) => sendTransfer(c, targetBookId, mode))
   }
 
   /** Adds or removes one group on many contacts; only their CATEGORIES line is edited on the server. */
