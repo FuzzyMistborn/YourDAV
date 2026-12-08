@@ -446,7 +446,7 @@
   },
   "search": {
     "noMatches": "Aucun résultat",
-    "placeholder": "Rechercher des événements…",
+    "placeholder": "Rechercher…",
     "searching": "Recherche…"
   },
   "settings": {

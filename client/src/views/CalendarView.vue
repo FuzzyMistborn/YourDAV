@@ -1285,6 +1285,8 @@ watch(enabledSubscriptionIds, (ids, oldIds) => {
 }
 .sidebar__user-actions {
   display: flex;
+  /* "Sign out" drops to its own row when a translation is too long. */
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.4rem;
 }

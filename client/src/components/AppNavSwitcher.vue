@@ -53,8 +53,8 @@ const session = useSessionStore()
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  padding: 6px 10px;
+  gap: 5px;
+  padding: 6px;
   font-size: 13px;
   font-weight: 500;
   color: var(--color-text-muted);

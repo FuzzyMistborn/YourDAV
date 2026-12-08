@@ -18,8 +18,7 @@ hand.
 ## Open items
 
 - **Translation gaps** (see "Translations"): server error messages and
-  holiday names are still English; the French sidebar clips the search
-  placeholder and "Se déconnecter" overruns its padding slightly.
+  holiday names are still English.
 - **Conflict-handling UX** — built for event edit/delete (`ConflictDialog`) and,
   as of 2026-10, contact edit/delete: a 412 reloads the book and offers
   "Discard my changes" / "Reapply my changes" (or "Delete anyway") against the
@@ -78,9 +77,8 @@ hand.
   bad-date guard disabling Save, raw card checked afterwards), the
   address-format setting (US <-> International in both detail and form), dark
   mode, and nav between the two halves. Still untested: a CalDAV-only server
-  (the `hasContacts: false` path is unit-tested only). Cosmetic: "Import
-  .vcf" wraps to two lines in the narrow sidebar; the emoji icons render as
-  boxes only because the headless browser has no emoji font.
+  (the `hasContacts: false` path is unit-tested only). The emoji icons render
+  as boxes only because the headless browser has no emoji font.
 - **Contacts: address-book sharing, address-book rename, and automatic
   duplicate detection** are out of scope; create/delete exist, and merging
   is manual (tick exactly two contacts).
@@ -167,6 +165,8 @@ week start / clock / address format); `client/src/i18n.ts` is the runtime.
 - The language setting is `app.language` in localStorage; `auto` follows
   `navigator.languages`. Regional defaults apply only to unset settings, and a
   mid-session language switch doesn't re-apply them until a reload.
+- The sidebar is 256px: let button rows wrap (`flex-wrap`) rather than adding
+  per-language CSS, and keep placeholders short.
 - RTL: `dir` is set, but the CSS has had no logical-properties pass.
 
 ## Dev CalDAV servers (no Docker on this host)
