@@ -5,7 +5,9 @@ export default defineConfig({
   plugins: [vue()],
   server: {
     proxy: {
-      '/api': 'http://localhost:3000',
+      // Keep the browser's Host header (the string shorthand rewrites it), or
+      // the server's origin check rejects every write, login included.
+      '/api': { target: 'http://localhost:3000', changeOrigin: false },
     },
   },
 })
