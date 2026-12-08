@@ -123,6 +123,29 @@ function shiftOverride(override: ICAL.Component, delta: ICAL.Duration): void {
 }
 
 /**
+ * Re-adds the master's EXDATEs, moved by as much as the series start moved.
+ * Measured in wall-clock time, not elapsed time: an excluded 9:00 must stay
+ * on its occurrence even when the move or the date crosses a DST change.
+ */
+function carryExdates(master: ICAL.Component, exdates: ICAL.Time[], oldStart: ICAL.Time, newStart: ICAL.Time): void {
+  const wall = (time: ICAL.Time): ICAL.Time => {
+    const floating = time.clone()
+    floating.zone = ICAL.Timezone.localTimezone
+    return floating
+  }
+  const delta = wall(newStart).subtractDate(wall(oldStart))
+  for (const exdate of exdates) {
+    let moved = wall(exdate.isDate ? exdate : exdate.convertToZone(oldStart.zone))
+    moved.addDuration(delta)
+    if (!moved.isDate) {
+      moved.zone = newStart.zone
+      moved = moved.convertToZone(ICAL.Timezone.utcTimezone)
+    }
+    master.addPropertyWithValue('exdate', moved)
+  }
+}
+
+/**
  * all-events edit: rewrite the master with the new fields.
  *
  * Existing per-occurrence overrides are preserved (not dropped) when
@@ -140,6 +163,8 @@ export function applyAll(ics: string, fields: EventFields, shift?: EventShift): 
   const uid = master.getFirstPropertyValue('uid') as string
   const oldMasterDtstart = master.getFirstPropertyValue('dtstart') as ICAL.Time
   const overrides = comp.getAllSubcomponents('vevent').filter((v) => v !== master)
+  // Deleted occurrences aren't part of `fields`, so they have to be carried.
+  const exdates = master.getAllProperties('exdate').flatMap((p) => p.getValues() as ICAL.Time[])
 
   for (const v of comp.getAllSubcomponents('vevent')) {
     comp.removeSubcomponent(v)
@@ -181,6 +206,7 @@ export function applyAll(ics: string, fields: EventFields, shift?: EventShift): 
       shiftOverride(override, delta)
       comp.addSubcomponent(override)
     }
+    if (fields.rrule) carryExdates(newMaster, exdates, oldMasterDtstart, newMasterDtstart)
   }
 
   ICAL.helpers.updateTimezones(comp)

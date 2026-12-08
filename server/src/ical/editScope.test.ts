@@ -109,6 +109,16 @@ describe('applyAll', () => {
     expect(starts(moved)[0]).toBe('2026-03-02T17:00:00.000Z')
   })
 
+  it('keeps deleted occurrences deleted, even when the move crosses a DST change', () => {
+    // Delete the second of 9:00 New York, 9 March (after the spring-forward).
+    const ics = deleteThisOccurrence(calendarObjectToIcs('uid-exdate', weekly), '2026-03-09T13:00:00.000Z')
+    expect(starts(applyAll(ics, { ...weekly, summary: 'Renamed' }))).toEqual(starts(ics))
+
+    // Move the series a day later and an hour earlier.
+    const moved = applyAll(ics, weekly, { days: 1, milliseconds: -3_600_000 })
+    expect(starts(moved)).toEqual(['2026-03-03T13:00:00.000Z', '2026-03-17T12:00:00.000Z'])
+  })
+
   it('keeps the series start date when all-day is toggled', () => {
     const ics = calendarObjectToIcs('uid-toggle', weekly)
     const allDay = applyAll(
