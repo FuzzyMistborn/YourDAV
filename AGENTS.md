@@ -8,13 +8,18 @@ provider — no local user store.
 
 Verification discipline throughout: features are driven against a real
 CalDAV server with curl, not just typechecked. Automated tests
-(`server/src/**/*.test.ts`, `npm test` / vitest, run in CI) cover the
-mapper, recurrence, edit scopes, import/export, bounds, SSRF, privileges,
-the SQLite store, and route handlers — but they don't exercise the CalDAV
-server's own RRULE/ETag validation, which is still only checked by hand.
+(`npm test` / vitest, run in CI on Node 26) are mostly server-side
+(`server/src/**/*.test.ts`: mapper, recurrence, edit scopes, import/export,
+bounds, SSRF, privileges, the SQLite store, route handlers). The client's few
+cover calendar sorting and i18n; there are no component tests. None exercise
+the CalDAV server's own RRULE/ETag validation, which is still only checked by
+hand.
 
 ## Open items
 
+- **Translation gaps** (see "Translations"): server error messages and
+  holiday names are still English; the French sidebar clips the search
+  placeholder and "Se déconnecter" overruns its padding slightly.
 - **Conflict-handling UX** — built for event edit/delete (`ConflictDialog`) and,
   as of 2026-10, contact edit/delete: a 412 reloads the book and offers
   "Discard my changes" / "Reapply my changes" (or "Delete anyway") against the
@@ -35,7 +40,7 @@ server's own RRULE/ETag validation, which is still only checked by hand.
   is discovered and plumbed through the store layer but has no UI and should
   stay that way. Attendees/attachments are also out of scope.
 - **Baikal coverage** — done for share management and recurrence/timezone
-  (see "Verified against Baikal 0.11.1: sharing and recurrence"). Still
+  (see "Calendar sharing" and "Timezone handling"). Still
   untested on Baikal: `EXDATE`s written by *other* clients, and the cache-on
   (SQLite sync) path.
 - **"Not supported" gaps found in a code sweep (2026-11)** — to revisit:
@@ -79,8 +84,8 @@ server's own RRULE/ETag validation, which is still only checked by hand.
 - **Contacts: address-book sharing, address-book rename, and automatic
   duplicate detection** are out of scope; create/delete exist, and merging
   is manual (tick exactly two contacts).
-- **Docker** image is unbuilt/unrun (no Docker on this host) — see
-  "Docker packaging".
+- **Docker** image is built and published by CI but has not been run on this
+  host (no Docker) — see "Docker packaging".
 
 ## Toolchain pins
 
@@ -88,7 +93,8 @@ server's own RRULE/ETag validation, which is still only checked by hand.
 toolchain didn't support TS7:
 
 - **Lint is Oxlint, not ESLint.** typescript-eslint can't load on TS7 (it
-  needs the JS API TS 7.0 doesn't have; targeting TS 7.1). `npm run lint` is
+  needs the JS API TS 7.0 doesn't have; as of 2026-12 its peer range is still
+  `<6.1.0`). `npm run lint` is
   `oxlint --type-aware`, configured in `.oxlintrc.json` (typescript/unicorn/
   oxc/vue plugins, `correctness` category as errors). Type-aware rules run
   through `oxlint-tsgolint`, which is built on typescript-go, so it works on
@@ -107,11 +113,27 @@ toolchain didn't support TS7:
   `typecheck && vite build`, so CI type-checks the client. Vite never uses
   `tsc`, so TS6 only affects type-checking.
 
-**Revisit** when vue-tsc ships TS7 support (tracked in
-[vuejs/language-tools#6170](https://github.com/vuejs/language-tools/pull/6170)):
-drop the alias and the wrapper script, and go back to plain `vue-tsc -b`.
+**Keep the alias for now** (checked 2026-12). `vue-tsc` 3.4.1 still crashes
+the same way on TS 7.0.2 and 7.1.1-rc. The fix is Vue Language Tools v4
+([vuejs/language-tools#6170](https://github.com/vuejs/language-tools/pull/6170),
+still a draft, published as `4.0.0-alpha.x`), which **removes `vue-tsc`**: TS
+7.1's own `tsc` checks `.vue` files through `@vue/content-mapper`. A trial with
+`typescript@7.1.1-rc` + `@vue/content-mapper@4.0.0-alpha.10` type-checked the
+client with no source changes and caught planted template and script errors
+(editor support not tried).
 
-**FullCalendar is on v7** (`@fullcalendar/vue3@^7.1.2` + its required
+Switch once TS 7.1 and `@vue/content-mapper` 4.0 are both stable:
+
+1. In `client`, replace the `typescript` alias with TS 7.1 and add
+   `@vue/content-mapper`.
+2. In `client/tsconfig.json`, set `compilerOptions.noEmit` and add
+   `"contentMappers": [{ "package": "@vue/content-mapper", "extensions":
+   [".vue"], "options": { "target": 3.5 } }]`.
+3. Make `typecheck` `tsc -b --runExternalCode`. The flag lets `tsc` execute
+   package code while type-checking.
+4. Remove `vue-tsc` and `client/scripts/vue-tsc.cjs`.
+
+**FullCalendar is on v7** (`@fullcalendar/vue3` + its required
 `temporal-polyfill` peer). v7 folded the plugins into the framework
 package -- `@fullcalendar/vue3/{daygrid,timegrid,interaction,list,multimonth}`
 -- so the standalone `@fullcalendar/daygrid` etc. are no longer dependencies.
@@ -127,6 +149,27 @@ package -- `@fullcalendar/vue3/{daygrid,timegrid,interaction,list,multimonth}`
   theme's), and the `--fc-classic-*` palette is remapped onto the app's
   tokens under `:root:root` so dark mode follows `<html data-theme>`
   without FullCalendar's own `colorScheme` option.
+
+## Translations
+
+`vue-i18n`, client only. `client/src/languages.ts` is the registry (native
+name, catalog, FullCalendar locale, plural rule, `dir`, regional defaults for
+week start / clock / address format); `client/src/i18n.ts` is the runtime.
+
+- **Adding a language:** copy `locales/en.json` to `locales/<code>.json`,
+  translate, and add a registry entry. `locales/catalogs.test.ts` checks keys,
+  `{placeholders}` and plural-form counts. Non-English catalogs load lazily.
+- No string concatenation: grammar-dependent messages have one key per
+  variant. Date patterns are catalog entries (`datetime.*`).
+- Two-letter weekday labels come from `weekdayAbbrev.*`, not truncated `Intl`
+  names (ambiguous in Arabic, Vietnamese, Hebrew and others).
+- Use `currentLocale()` for `Intl` / `localeCompare`. A luxon `DateTime` keeps
+  the locale it was created with, so apply `setLocale(currentLocale())` when
+  formatting one that outlives a language switch.
+- The language setting is `app.language` in localStorage; `auto` follows
+  `navigator.languages`. Regional defaults apply only to unset settings, and a
+  mid-session language switch doesn't re-apply them until a reload.
+- RTL: `dir` is set, but the CSS has had no logical-properties pass.
 
 ## Dev CalDAV servers (no Docker on this host)
 
@@ -285,7 +328,9 @@ then answers "DB folder not writable").
 
 ## Sessions
 
-`POST/GET/DELETE /api/session`. Lifetime configurable via
+`POST/GET/DELETE /api/session`, plus `GET /api/session/config`.
+`DAV_SERVER_URL` fixes the DAV server (the login form then has no URL field).
+Lifetime configurable via
 `SESSION_TTL_DAYS` (default 1; `server/src/config.ts`, days for
 readability, converted to seconds), applied to both
 `@fastify/secure-session`'s `expiry` (baked into the encrypted payload,
@@ -470,7 +515,8 @@ next saved.
   Baikal (owner-only: another user gets 403). `stores/subscriptions.ts`
   keeps localStorage as a mirror and as the sole store when the server
   answers 501; an account with no stored list seeds the server from the
-  browser's. Last write wins. Enabled/disabled state is still per-session.
+  browser's. Last write wins. Enabled/disabled state is remembered per browser
+  (`calendar.subscriptionsEnabled`), not synced.
   **Holiday calendars**: a subscription whose URL is `holidays:<ISO country>`
   is generated locally from `date-holidays` (`ical/holidays.ts`; public + bank
   holidays by default, plus observances (Mother's Day, Valentine's Day, ...)
@@ -610,23 +656,19 @@ Checked against Radicale 3.7.7 / Baikal 0.11.1 and re-checked on 3.8.3 / 0.13.0 
   localStorage (`calendar.dismissedPendingShares.v2` — the `.v2` rename
   discards entries corrupted by a pre-fix `Date.now()` clock bug).
   `CalendarList.vue` splits own vs "Shared with me" on `Calendar.isShared`.
-  The SQLite schema has an unused `is_shared` column (no migration system
-  yet).
 
-**Trust boundary:** unsubscribe is only safe because it's meant to be
-called from the "Shared with me" list. There's no server-side check
-distinguishing "shared to me" from "my own" beyond what Radicale's `hide`
-permission enforces (Baikal has none — an owner's plain `DELETE` on their
-own calendar *is* the intended full delete, which is why the two routes
-share a code path there).
+**Trust boundary:** the routes check `isShared` before acting: share and
+`DELETE` refuse a calendar shared *to* you, and unsubscribe refuses one you
+own (its fallback is a plain DAV `DELETE`, which would destroy it).
 
 ## Calendar create / rename / delete
 
 `POST /api/calendars` (`MKCALENDAR` via `client.makeCalendar()`, collection
 URL is `<calendar-home-set>/<uuid>/`), `PATCH /api/calendars/:id` (raw
 PROPPATCH of `d:displayname` / `ca:calendar-color`, tsdav has no wrapper),
-`DELETE /api/calendars/:id`. Rename/delete are owner-only (403 if
-`isShared`). `SqliteCalendarStore` write-throughs and patches the cached
+`DELETE /api/calendars/:id`. Delete is owner-only (403 if `isShared`);
+rename and recolor are allowed on shared calendars (see "Renaming shared
+calendars"). `SqliteCalendarStore` write-throughs and patches the cached
 row for all three.
 
 ## Read-only calendars, color, reminders, export
@@ -636,8 +678,8 @@ row for all three.
   calendar (tsdav doesn't request it). A `rw` share recipient gets `read`
   + `write-content` but never a bare `write`, so `readOnly` checks for the
   absence of **both** `write` and `write-content`. Enforced server-side by
-  `requireWritableCalendar()` (gates all four event-write routes, 403s
-  before any DAV call), not just discovered. Client: the New/Edit-event and
+  `requireWritableCalendar()` (gates every event-write route, including
+  restore and import; 403s before any event write), not just discovered. Client: the New/Edit-event and
   Import dialogs filter their calendar dropdowns to writable calendars
   (keeping the event's current one selectable so it can be moved).
 - **Per-event color.** RFC 7986 `COLOR`, a plain string property.
@@ -661,19 +703,21 @@ replaces any still-pending one); `UndoToast.vue` is mounted once in
 `CalendarView.vue`. The delete `ConfirmDialog` is unchanged — the toast is an
 *additional* safety net.
 
-Undo is offered only for **non-recurring** events, on: delete
-(`doDelete`), calendar-move / field-edit via the edit dialog (`doUpdate`,
+Undo is offered on delete (`doDelete`), and for **non-recurring** events on
+calendar-move / field-edit via the edit dialog (`doUpdate`,
 `offerEditUndo`), and drag / resize (`onEventDrop` / `onEventResize`).
 
-- **Delete undo re-creates the event** via `eventsStore.createEvent` from
-  the `CalendarObject` still in memory → it comes back with a **fresh
-  UID/href**. It would not restore a recurring series' overrides, hence
-  non-recurring only.
+- **Delete is the exception: undo is offered for recurring events too.**
+  `doDelete` snapshots the raw ICS (the export route) before deleting, and
+  `eventsStore.restoreEvent` posts it to `POST
+  /:id/events/:uid/restore`, keeping UID, RRULE, EXDATEs and overrides. After a
+  partial-scope delete it removes the rewritten series first. No snapshot, no
+  undo offer.
 - **Edit/move undo** re-applies the pre-edit `CalendarObject`'s original
   fields (`toFields(before, before.start, before.end)`) against the
   server's *current* etag, looked up via `eventsStore.findEvent` after
   `reloadLastRange` has refreshed the cache. `scope: 'all'` always.
-- Recurring events: no toast — reverting them needs an edit-scope choice.
+- Recurring edits/moves: no toast — reverting them needs an edit-scope choice.
 
 ## SQLite read-cache (`SqliteCalendarStore`)
 
@@ -696,18 +740,17 @@ workers, pre-expanded occurrence caching, cache eviction.
 
 ## Settings, theme, auto-refresh
 
-- `SettingsDialog.vue` (⚙️ next to sign-out) holds calendar sort ("Week
-  starts on", "Default calendar" and the contacts address format too). All
-  settings are client-only in `client/src/stores/settings.ts`, one
-  localStorage key each. `calendarSortOrder` (`'server' | 'name-asc' |
-  'name-desc'`) is applied in `CalendarList.vue` via a local `sorted()` helper
-  that doesn't touch `store.calendars`' order (CalDAV has no ordering
-  property). View options (`weekends`, `weekNumbers`, `nowIndicator`,
-  `scrollTime`) feed straight into `calendarOptions` in `CalendarView.vue`.
-  "Default event length" only affects the "New event" button; "Default
-  reminder" seeds `form.reminders` in `EventEditDialog.vue` for a brand-new
-  event only, never an edit or duplicate/paste. Reminder presets are shared
-  via `client/src/lib/reminders.ts`.
+- `SettingsDialog.vue` (⚙️ next to sign-out) holds all preferences. They are
+  client-only in `client/src/stores/settings.ts`, one localStorage key each
+  (the language key lives in `i18n.ts`). `calendarSortOrder` (`'server' |
+  'name-asc' | 'name-desc'`) is applied through `lib/calendarSort.ts` (and to
+  the subscription list) without touching `store.calendars`' order (CalDAV has
+  no ordering property). View options (`weekends`, `weekNumbers`,
+  `nowIndicator`, `scrollTime`) feed straight into `calendarOptions` in
+  `CalendarView.vue`. "Default event length" only affects the "New event"
+  button; "Default reminder" seeds `form.reminders` in `EventEditDialog.vue`
+  for a brand-new event only, never an edit or duplicate/paste. Reminder
+  presets are shared via `client/src/lib/reminders.ts`.
 - `calendar.defaultVisibleCalendarIds` is in `ACCOUNT_SCOPED_KEYS`
   (`lib/accountStorage.ts`): it's a whitelist of calendar ids, so left behind
   on logout it would hide every calendar of the next user on that browser.
@@ -724,8 +767,8 @@ workers, pre-expanded occurrence caching, cache eviction.
 - **Auto-refresh** — `CalendarView.vue` calls `loadVisibleRange()` when the
   tab becomes visible again and every 5 min while visible
   (`AUTO_REFRESH_MS`). Non-forced, so `eventsStore`'s 30s `FRESH_MS` window
-  dedupes it. The calendar *list* isn't re-fetched — a calendar created on
-  another client needs a reload. A failed background load doesn't overwrite
+  dedupes it. The calendar *list* is re-fetched at the same time, so renames
+  and new shares show up without a reload. A failed background load doesn't overwrite
   an error banner that's already showing.
 
 ## Views, duplicate/paste, print
@@ -754,18 +797,17 @@ Client-only, mostly in `CalendarView.vue`.
   (no OS clipboard). A window `keydown` handler does Ctrl/⌘-C (detail popover
   open, outside inputs) and Ctrl/⌘-V (opens the pre-filled create dialog).
   Paste always lands as a one-off.
-- **Print** — no dedicated route; it prints whatever view is on screen. A
-  `printing` ref reshapes `calendarOptions` (`headerToolbar: false`,
-  `height: 'auto'`, `expandRows`/`dayMaxEventRows` off). The sidebar "Print"
-  button sets `printing`, awaits `nextTick()` + one rAF for FullCalendar's
-  reflow, then `window.print()`; `beforeprint`/`afterprint` listeners cover
-  Ctrl/⌘-P. Styling is a `.layout--printing` class plus an `@media print`
-  block in the **unscoped** `<style>` (so it reaches the teleported
-  `UndoToast` and FullCalendar's markup). Auto-switching to agenda for
-  printing was dropped — restoring the prior view after `afterprint` races
-  the print dialog. Pick Agenda first, then Print.
+- **Print** — no dedicated route. FullCalendar's own markup prints badly, so a
+  static `components/PrintView.vue` is always mounted (hidden on screen) and
+  swapped in by `@media print` rules. It is driven by `printContext`, kept
+  current from `onDatesSet`, so the sidebar button (`window.print()`) and
+  Ctrl/⌘-P behave the same with no JS timing (Firefox doesn't reliably flush a
+  reactive change during `beforeprint`).
 
 ## External access
+
+The Vite proxy must keep the browser's `Host` header (`changeOrigin: false` in
+`client/vite.config.ts`); `originCheck.ts` rejects writes otherwise.
 
 Start the client dev server with `vite --host 0.0.0.0` (not the bare
 `vite` in the `dev` script) to reach it from another LAN device
@@ -774,7 +816,7 @@ This is plain HTTP, no auth/firewall in front — trusted-LAN only. Plain
 HTTP on a non-`localhost` host also disables secure-context browser APIs
 (see `crypto.randomUUID()` above).
 
-## Docker packaging (unbuilt — no Docker on this host)
+## Docker packaging
 
 Single image (`Dockerfile` at repo root) — `server/src/index.ts` already
 serves `client/dist` via `@fastify/static`, so there's no second server.
@@ -789,17 +831,18 @@ serves `client/dist` via `@fastify/static`, so there's no second server.
   copying `node_modules` verbatim + recreating each `package.json`+`dist`
   at the same relative path makes them resolve without carrying `src/`.
   `client/package.json` is deliberately not copied.
-- `docker-compose.yml` wires `SESSION_SECRET` (required, no default —
-  `openssl rand -hex 32`, decoded as raw 32-byte key material),
-  `ALLOWED_DAV_HOSTS`, `CACHE_ENABLED`/`CACHE_SYNC_TTL_MS`, and a named
-  volume at `/app/data`. `.env.example` mirrors these.
+- `docker-compose.yml` passes the server's env vars through, requires
+  `SESSION_SECRET` (`openssl rand -hex 32`, decoded as raw 32-byte key
+  material) and mounts a named volume at `/app/data`.
 - **Gotcha, not fixed:** the Dockerfile sets `NODE_ENV=production`, which
   makes `session.ts` mark the cookie `Secure` — a browser won't send it
   over plain HTTP, conflicting with the LAN-IP access pattern above. Any
   deployment past `localhost` needs TLS termination in front, or a
   conscious `NODE_ENV` override.
-- Whoever has Docker should `docker compose up --build` and run at least a
-  login + one calendar read/write through it.
+- CI (`docker-publish.yml`) builds amd64 and arm64 natively and publishes to
+  GHCR. **Every push to `main` moves `latest`**; `v*.*.*` tags publish version
+  tags. A green build doesn't show the image runs, and none has been run on
+  this host.
 
 The running release shows as "Version …" in the settings dialog footer
 (`SessionInfo.version`, from `config.version`): the `APP_VERSION` env var,
@@ -936,9 +979,10 @@ for d in *.deb; do dpkg -x $d ../syslibs; done
 export LD_LIBRARY_PATH=$PWD/../syslibs/usr/lib/x86_64-linux-gnu
 ```
 
-If `apt-get download` 404s on a package (stale index), fetch the current `.deb`
-from `archive.ubuntu.com/ubuntu/pool/...` directly. Run the app on a spare port
-against the local Baikal, log in through the real login form, and drive it with
+If `apt-get download` 404s on a package (stale index), ask for the original
+release version, e.g. `apt-get download libnss3=2:3.98-1build1` (`apt-cache
+policy <pkg>` lists them; the archive refuses directory listings). Run the
+app on a spare port against the local Baikal or Radicale, log in through the real login form, and drive it with
 real `mouse.down()/up()` pauses: a bare `click()` is fast enough to hide
 hover/transition bugs. Verify effects against the raw cards on the DAV server
 rather than only the UI. Seed with throwaway contacts and restore them after.
