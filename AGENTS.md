@@ -33,9 +33,6 @@ hand.
   ("Reload and try again") and leave the stale etag cached until the next
   reload; event drag/resize conflicts reuse the calendar dialog but only the
   edit-dialog path was driven in a browser.
-- **`GET /api/calendars/:id/sync`** — `DavCalendarStore.syncCalendar()` is
-  implemented but no route exposes it and it's never been tested against a
-  real server.
 - **VTODO/task list UI** — deliberately out of scope. `Calendar.supportsTasks`
   is discovered and plumbed through the store layer but has no UI and should
   stay that way. Attendees/attachments are also out of scope.
@@ -48,9 +45,6 @@ hand.
     (unsupported here)" option for an RRULE it can't parse (`parseRepeat`
     rejects keys outside its allow-list). The rule is preserved on save but
     can't be edited there — the likeliest next feature.
-  - *Export of events with no real CalDAV object locator*:
-    `EventDetailPopover.vue` hides export for them (comment says "isn't
-    supported"); which event kinds this covers wasn't checked.
   - *Settings/subscriptions sync* depends on the DAV server accepting a
     PROPPATCH property; otherwise `SettingsUnsupportedError` and the client
     keeps them in browser `localStorage` only (per-browser, not synced).
@@ -58,9 +52,8 @@ hand.
     Notification API.
   - *Mapper drops*: `RDATE;VALUE=PERIOD` is skipped, and alarm types other
     than relative `DISPLAY` triggers are silently dropped (`mapper.ts`).
-  - *Edit dialog "All events"* on a later occurrence still sends that
-    occurrence's times as the series start (drag/resize use `shift` to avoid
-    this). Reasoned from the code, not reproduced.
+  - *"This and future"* likely drops `EXDATE`s from the new series, bringing
+    deleted occurrences back. Reasoned from the code, not reproduced.
   - Recurring drag/resize (`shift`, scope dialog) is API-verified on Radicale
     and Baikal but not yet driven in a browser.
 - **Calendar UI browser coverage** — dark mode on every calendar view and the
@@ -451,6 +444,12 @@ next saved.
   master's DTSTART delta (`shiftOverride()`) and carried; `applyThisAndFuture`
   also re-keys them onto the new series's UID. No sensible time delta exists
   across a DATE↔DATE-TIME boundary.
+- **`All` never takes the opened occurrence's times as the series start.** The
+  edit dialog sends `shift` too (`client/src/lib/seriesShift.ts`), measured in
+  the new zone, so a zone or all-day change works. An edit that stops the
+  repeat sends none, and the event lands where the dialog says. `applyAll`
+  carries `EXDATE`s (wall-clock shifted); like overrides, they're dropped on an
+  all-day toggle.
 - **Drag-and-drop of a recurring occurrence** shows the scope dialog (the
   drag stays on screen until chosen; Cancel or a failed save reverts it).
   `This`/`This and future` send the occurrence's new times as usual. `All`
@@ -458,8 +457,7 @@ next saved.
   drop delta) and `applyAll` moves the *master's own* DTSTART by it
   (wall-clock, so DST-safe), keeping `fields`' duration -- `fields` describe
   the dragged occurrence, so using them as the master times would reset the
-  series start. The edit dialog's `All` has no such shift (it still sends the
-  occurrence's times). Verified (2026-11) against Radicale and Baikal via the
+  series start. Verified (2026-11) against Radicale and Baikal via the
   API. Resizing a recurring occurrence uses the same dialog and the same
   `shift` with a zero delta: `All` keeps the series start and takes the new
   duration from `fields`.

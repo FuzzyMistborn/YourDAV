@@ -42,6 +42,7 @@ import SubscriptionList from '../components/SubscriptionList.vue'
 import UndoToast from '../components/UndoToast.vue'
 import { api, ApiRequestError } from '../api.js'
 import { calendarLocales, currentLocale, t } from '../i18n.js'
+import { seriesShift } from '../lib/seriesShift.js'
 import { useCalendarsStore } from '../stores/calendars.js'
 import { useEventsStore } from '../stores/events.js'
 import { useNotificationsStore } from '../stores/notifications.js'
@@ -659,7 +660,8 @@ function onScopeChosen(scope: EditScope): void {
   if (!action) return
 
   if (action.kind === 'save') {
-    void doUpdate(action.event, action.fields, scope, action.calendarId)
+    const shift = scope === 'all' ? seriesShift(action.event, action.fields) : undefined
+    void doUpdate(action.event, action.fields, scope, action.calendarId, shift)
   } else if (action.kind === 'drop') {
     void doUpdate(action.event, action.fields, scope, action.event.calendarId, action.shift, action.revert)
   } else {
