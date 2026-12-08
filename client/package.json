@@ -14,16 +14,16 @@
     "@yourdav/shared": "*",
     "luxon": "^3.5.0",
     "pinia": "^4.1.0",
-    "temporal-polyfill": "^1.0.6",
-    "vue": "^3.5.46",
+    "temporal-polyfill": "^1.0.9",
+    "vue": "^3.5.47",
     "vue-i18n": "^11.4.24",
-    "vue-router": "^5.5.3"
+    "vue-router": "^5.6.1"
   },
   "devDependencies": {
     "@types/luxon": "^3.7.6",
-    "@vitejs/plugin-vue": "^6.0.11",
+    "@vitejs/plugin-vue": "^6.1.1",
     "typescript": "npm:typescript@~6.0.3",
-    "vite": "^8.4.0",
-    "vue-tsc": "^3.3.14"
+    "vite": "^8.4.1",
+    "vue-tsc": "^3.4.0"
   }
 }
