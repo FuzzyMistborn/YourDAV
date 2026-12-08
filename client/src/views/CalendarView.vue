@@ -1202,30 +1202,23 @@ watch(enabledSubscriptionIds, (ids, oldIds) => {
   gap: 1.1rem;
   overflow-y: auto;
 }
+/* Longer translations don't fit on one row, so the buttons wrap. "New" takes
+   nearly all the spare width; a button left on its own row fills it. */
 .sidebar__actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.5rem;
 }
 .sidebar__new {
-  flex: 1;
+  flex: 999 0 auto;
   font-size: 0.88rem;
+  padding-inline: 0.7rem;
 }
 .sidebar__import,
 .sidebar__print {
-  flex-shrink: 0;
+  flex: 1 0 auto;
   font-size: 0.85rem;
   padding: 0.5rem 0.7rem;
-}
-/* French labels ("Nouveau", "Importer", "Imprimer") don't fit on one row. */
-:global(html:lang(fr) .sidebar__actions) {
-  flex-wrap: wrap;
-}
-:global(html:lang(fr) .sidebar__new) {
-  flex-basis: 100%;
-}
-:global(html:lang(fr) .sidebar__import),
-:global(html:lang(fr) .sidebar__print) {
-  flex: 1;
 }
 .sidebar__brand {
   display: flex;

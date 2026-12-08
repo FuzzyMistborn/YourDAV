@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { DateTime } from 'luxon'
 import { computed, ref, watch } from 'vue'
-import { weekdayName } from '../i18n.js'
+import { currentLocale, weekdayAbbrev } from '../i18n.js'
 
 const props = defineProps<{
   // 0 = Sunday .. 6 = Saturday, matching FullCalendar's firstDay.
@@ -30,14 +30,12 @@ watch(
 
 const weekdayLabels = computed(() => {
   // Luxon weekdays are 1=Mon..7=Sun; FullCalendar firstDay is 0=Sun..6=Sat.
-  // 2023-01-01 was a Sunday; the first two letters of the short weekday name
-  // in the active language ("Su"/"Mo", "Di"/"Lu").
-  const names = Array.from({ length: 7 }, (_, i) => {
-    const name = weekdayName(i)
-    return name.charAt(0).toLocaleUpperCase() + name.charAt(1)
-  })
-  return Array.from({ length: 7 }, (_, i) => names[(props.firstDay + i) % 7])
+  return Array.from({ length: 7 }, (_, i) => weekdayAbbrev((props.firstDay + i) % 7))
 })
+
+// A DateTime keeps the locale it was created with (through plus() too), so
+// apply the active one when formatting.
+const title = computed(() => viewMonth.value.setLocale(currentLocale()).toFormat('LLLL yyyy'))
 
 const weeks = computed(() => {
   const first = viewMonth.value
@@ -67,11 +65,11 @@ function pick(day: DateTime): void {
   <div class="mini">
     <div class="mini__header">
       <button type="button" class="mini__nav" :aria-label="$t('miniMonth.previous')" @click="shift(-1)">‹</button>
-      <span class="mini__title">{{ viewMonth.toFormat('LLLL yyyy') }}</span>
+      <span class="mini__title">{{ title }}</span>
       <button type="button" class="mini__nav" :aria-label="$t('miniMonth.next')" @click="shift(1)">›</button>
     </div>
     <div class="mini__grid">
-      <span v-for="label in weekdayLabels" :key="label" class="mini__weekday">{{ label }}</span>
+      <span v-for="(label, i) in weekdayLabels" :key="i" class="mini__weekday">{{ label }}</span>
       <template v-for="(week, wi) in weeks" :key="wi">
         <button
           v-for="day in week"

@@ -555,5 +555,14 @@
     "recurrenceEnd": "Recurrence end date must be on or after the start date.",
     "reminders": "Reminders must be between 0 minutes and 4 weeks before the event.",
     "weekday": "Select at least one day of the week."
+  },
+  "weekdayAbbrev": {
+    "sun": "Su",
+    "mon": "Mo",
+    "tue": "Tu",
+    "wed": "We",
+    "thu": "Th",
+    "fri": "Fr",
+    "sat": "Sa"
   }
 }
