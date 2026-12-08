@@ -147,17 +147,27 @@ export function applyAll(ics: string, fields: EventFields, shift?: EventShift): 
   const newMaster = buildVeventComponent(uid, fields)
   comp.addSubcomponent(newMaster)
 
-  if (shift && !oldMasterDtstart.isDate === !fields.allDay) {
-    // `fields` describe the dragged occurrence, not the master: move the
-    // master's own start by the drag delta (wall-clock, so it survives DST)
-    // and keep the duration `fields` carries.
+  if (shift) {
+    // `fields` describe one occurrence, not the master: move the master's own
+    // start by the delta (wall-clock, so it survives DST) and keep the
+    // duration, zone and all-day-ness `fields` carry.
     const fieldStart = newMaster.getFirstPropertyValue('dtstart') as ICAL.Time
     const fieldEnd = newMaster.getFirstPropertyValue('dtend') as ICAL.Time
     const duration = fieldEnd.subtractDate(fieldStart)
-    const movedStart = oldMasterDtstart.clone()
-    movedStart.addDuration(
-      new ICAL.Duration({ days: shift.days, seconds: Math.trunc(shift.milliseconds / 1000) }),
-    )
+    let movedStart: ICAL.Time
+    if (oldMasterDtstart.isDate === fieldStart.isDate) {
+      movedStart = fieldStart.isDate ? oldMasterDtstart.clone() : oldMasterDtstart.convertToZone(fieldStart.zone)
+      movedStart.addDuration(
+        new ICAL.Duration({ days: shift.days, seconds: Math.trunc(shift.milliseconds / 1000) }),
+      )
+    } else {
+      // All-day toggled: the series' own date, with the new time of day.
+      movedStart = fieldStart.clone()
+      movedStart.year = oldMasterDtstart.year
+      movedStart.month = oldMasterDtstart.month
+      movedStart.day = oldMasterDtstart.day
+      movedStart.addDuration(new ICAL.Duration({ days: shift.days }))
+    }
     const movedEnd = movedStart.clone()
     movedEnd.addDuration(duration)
     newMaster.updatePropertyWithValue('dtstart', movedStart)

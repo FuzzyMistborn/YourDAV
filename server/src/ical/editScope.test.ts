@@ -85,6 +85,40 @@ describe('applyAll', () => {
     expect(occurrences).toHaveLength(6)
   })
 
+  // The edit dialog sends the opened occurrence's times plus a shift.
+  const thirdOccurrence = { start: '2026-03-16T13:00:00.000Z', end: '2026-03-16T14:00:00.000Z' }
+  const weekly = baseFields({
+    start: '2026-03-02T14:00:00.000Z',
+    end: '2026-03-02T15:00:00.000Z',
+    timezone: 'America/New_York',
+    rrule: 'FREQ=WEEKLY;COUNT=3',
+  })
+  const starts = (ics: string) => expand(ics).map((o) => o.start)
+
+  it('keeps the series start when a later occurrence is edited, including a zone change', () => {
+    const ics = calendarObjectToIcs('uid-edit-all', weekly)
+    const same = applyAll(ics, { ...weekly, ...thirdOccurrence }, { days: 0, milliseconds: 0 })
+    expect(starts(same)).toEqual(starts(ics))
+
+    // Same 9:00 wall-clock, now in Los Angeles.
+    const moved = applyAll(
+      ics,
+      { ...weekly, start: '2026-03-16T16:00:00.000Z', end: '2026-03-16T17:00:00.000Z', timezone: 'America/Los_Angeles' },
+      { days: 0, milliseconds: 3 * 3_600_000 },
+    )
+    expect(starts(moved)[0]).toBe('2026-03-02T17:00:00.000Z')
+  })
+
+  it('keeps the series start date when all-day is toggled', () => {
+    const ics = calendarObjectToIcs('uid-toggle', weekly)
+    const allDay = applyAll(
+      ics,
+      { ...weekly, allDay: true, timezone: null, start: '2026-03-16', end: '2026-03-17' },
+      { days: 0, milliseconds: 0 },
+    )
+    expect(starts(allDay).map((s) => s.slice(0, 10))).toEqual(['2026-03-02', '2026-03-09', '2026-03-16'])
+  })
+
   it('rewrites the master and shifts existing overrides by the DTSTART delta', () => {
     let ics = calendarObjectToIcs('uid2', baseFields())
     ics = applyThisOccurrence(
