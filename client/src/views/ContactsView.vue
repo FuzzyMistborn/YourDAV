@@ -24,7 +24,7 @@ import {
   URL_TYPES,
 } from '../lib/labels.js'
 import { t } from '../i18n.js'
-import { ALL_BOOKS, UNGROUPED, useContactsStore } from '../stores/contacts.js'
+import { ALL_BOOKS, ContactConflictError, UNGROUPED, useContactsStore } from '../stores/contacts.js'
 import { useSessionStore } from '../stores/session.js'
 import { useSettingsStore } from '../stores/settings.js'
 
@@ -325,7 +325,13 @@ async function onMerge(survivor: Contact, other: Contact, input: ContactInput): 
     contactsStore.clearChecked()
     flash(t('contacts.merged', { name: merged.fullName }))
   } catch (err) {
-    mergeError.value = err instanceof Error ? err.message : t('contacts.mergeFailed')
+    if (err instanceof ContactConflictError) {
+      // The dialog holds the old cards. Both stay ticked, so merging again starts fresh.
+      mergePair.value = null
+      flash(err.message, true)
+    } else {
+      mergeError.value = err instanceof Error ? err.message : t('contacts.mergeFailed')
+    }
   } finally {
     merging.value = false
   }

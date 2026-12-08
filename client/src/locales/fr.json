@@ -190,6 +190,7 @@
     "loadFailed": "Échec du chargement des contacts",
     "loading": "Chargement des contacts…",
     "merge": "Fusionner",
+    "conflictReloaded": "Ce contact a été modifié ailleurs. La liste a été rechargée, vous pouvez réessayer.",
     "mergeFailed": "Impossible de fusionner ces contacts",
     "mergeTitle": "Combiner ces deux contacts en un seul",
     "merged": "Fusionné dans {name}",

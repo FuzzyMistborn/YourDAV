@@ -190,6 +190,7 @@
     "loadFailed": "Failed to load contacts",
     "loading": "Loading contacts...",
     "merge": "Merge",
+    "conflictReloaded": "That contact was changed elsewhere. The list has been reloaded, so you can try again.",
     "mergeFailed": "Could not merge these contacts",
     "mergeTitle": "Combine these two contacts into one",
     "merged": "Merged into {name}",
