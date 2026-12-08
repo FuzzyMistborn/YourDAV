@@ -84,8 +84,6 @@ hand.
 - **Contacts: address-book sharing, address-book rename, and automatic
   duplicate detection** are out of scope; create/delete exist, and merging
   is manual (tick exactly two contacts).
-- **Docker** image is built and published by CI but has not been run on this
-  host (no Docker) — see "Docker packaging".
 
 ## Toolchain pins
 
