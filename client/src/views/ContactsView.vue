@@ -1658,6 +1658,8 @@ const contactCountLabel = computed(() => {
 
 .sidebar__user-actions {
   display: flex;
+  /* "Sign out" drops to its own row when a translation is too long. */
+  flex-wrap: wrap;
   align-items: center;
   gap: 0.4rem;
 }
@@ -2147,11 +2149,14 @@ const contactCountLabel = computed(() => {
 /* Added alongside the data-model port: groups, import/export, photo, chips */
 .sidebar__io {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.4rem;
 }
 
 .sidebar__io .btn {
-  flex: 1;
+  /* Wrap whole buttons, never a label. */
+  flex: 1 0 auto;
+  white-space: nowrap;
   text-align: center;
   text-decoration: none;
 }
