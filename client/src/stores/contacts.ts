@@ -2,6 +2,7 @@ import type { AddressBook, Contact, ContactInput } from '@yourdav/shared'
 import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { api, ApiRequestError } from '../api.js'
+import { currentLocale, t } from '../i18n.js'
 import { useSettingsStore, type ContactSortOrder } from './settings.js'
 
 const FRESH_MS = 30_000
@@ -107,7 +108,7 @@ export const useContactsStore = defineStore('contacts', () => {
     for (const c of contacts.value) for (const g of c.categories) counts.set(g, (counts.get(g) ?? 0) + 1)
     return [...counts.entries()]
       .map(([name, count]) => ({ name, count }))
-      .sort((a, b) => a.name.localeCompare(b.name))
+      .sort((a, b) => a.name.localeCompare(b.name, currentLocale()))
   })
 
   const ungroupedCount = computed(() => contacts.value.filter((c) => c.categories.length === 0).length)
@@ -127,7 +128,7 @@ export const useContactsStore = defineStore('contacts', () => {
         const text = searchText(c)
         return text.includes(q) || (qDigits.length >= 3 && text.includes(qDigits))
       })
-      .sort((a, b) => sortKey(a, order).localeCompare(sortKey(b, order)))
+      .sort((a, b) => sortKey(a, order).localeCompare(sortKey(b, order), currentLocale()))
   })
 
   const selectedContact = computed(() => contacts.value.find((c) => c.id === selectedId.value) ?? null)
@@ -191,7 +192,7 @@ export const useContactsStore = defineStore('contacts', () => {
     try {
       const results = await Promise.allSettled(stale.map(async (id) => putContacts(id, await api.getContacts(id))))
       const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected')
-      if (failed) error.value = errorMessage(failed.reason, 'Failed to load contacts')
+      if (failed) error.value = errorMessage(failed.reason, t('contacts.loadFailed'))
     } finally {
       loading.value = false
       isRefreshing.value = false
@@ -238,7 +239,7 @@ export const useContactsStore = defineStore('contacts', () => {
         await loadContacts(target, force || target !== remembered)
       }
     } catch (err) {
-      error.value = errorMessage(err, 'Failed to load address books')
+      error.value = errorMessage(err, t('contacts.booksLoadFailed'))
     } finally {
       loading.value = false
       isRefreshing.value = false
@@ -316,7 +317,7 @@ export const useContactsStore = defineStore('contacts', () => {
     try {
       await deleteContact(other)
     } catch (err) {
-      throw new Error(`The contacts were merged, but the second card could not be deleted: ${errorMessage(err, 'unknown error')}`)
+      throw new Error(t('contacts.mergedDeleteFailed', { error: errorMessage(err, t('contacts.unknownError')) }))
     }
     selectedId.value = updated.id
     return updated
