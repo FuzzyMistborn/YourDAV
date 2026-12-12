@@ -355,6 +355,7 @@ export function applyThisAndFuture(
   // truncating or the "carried" rule silently ends up truncated too.
   const originalRrule = master.getFirstPropertyValue('rrule') as ICAL.Recur | null
   const carriedRrule = originalRrule ? originalRrule.clone() : null
+  const originalCount = originalRrule?.count
   if (carriedRrule?.count) {
     const masterDtstart = master.getFirstPropertyValue('dtstart') as ICAL.Time
     const occurrencesBefore = countOccurrencesBefore(originalRrule as ICAL.Recur, masterDtstart, boundary)
@@ -385,10 +386,21 @@ export function applyThisAndFuture(
   filterDates(master, 'exdate', (start) => !fromBoundary(start))
   revise(previous, master)
 
+  // The editor sends the series' rule back, COUNT and all. Unless the user
+  // changed the count, the new series gets only what's left of it.
+  let rrule = fields.rrule ?? (carriedRrule ? carriedRrule.toString() : null)
+  if (fields.rrule && carriedRrule?.count) {
+    const submitted = ICAL.Recur.fromString(fields.rrule)
+    if (submitted.count === originalCount) {
+      submitted.count = carriedRrule.count
+      rrule = submitted.toString()
+    }
+  }
+
   const newUid = crypto.randomUUID()
   const newFields: EventFields = {
     ...fields,
-    rrule: fields.rrule ?? (carriedRrule ? carriedRrule.toString() : null),
+    rrule,
     rdate: fields.rdate.filter((iso) => fromBoundary(extraDate(iso, boundary, fields.timezone))),
   }
 
