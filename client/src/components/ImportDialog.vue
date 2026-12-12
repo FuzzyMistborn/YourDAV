@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { Calendar } from '@yourdav/shared'
+import { type Calendar, cssColorHex, normalizeHex } from '@yourdav/shared'
 import { computed, ref } from 'vue'
 import { api, ApiRequestError } from '../api.js'
 import { t } from '../i18n.js'
@@ -11,21 +11,31 @@ const calendarsStore = useCalendarsStore()
 // (or its filename) instead of importing into an existing one.
 const NEW_CALENDAR = ''
 
+/** The calendar-level lines: everything before the first component. */
+function calendarHeader(ics: string): string {
+  return ics.replace(/\r?\n[ \t]/g, '').split(/^BEGIN:(?!VCALENDAR)/m)[0]!
+}
+
+function headerValue(header: string, name: string): string | null {
+  return new RegExp(`^${name}(?:;[^:\r\n]*)?:(.*)$`, 'im').exec(header)?.[1]?.trim() || null
+}
+
+// NAME and COLOR are RFC 7986; the X- forms are what came before them.
 function calendarNameFromIcs(ics: string, fallback: string): string {
-  const unfolded = ics.replace(/\r?\n[ \t]/g, '')
-  const match = /^X-WR-CALNAME(?:;[^:\r\n]*)?:(.*)$/im.exec(unfolded)
-  const name = match?.[1]
+  const header = calendarHeader(ics)
+  const name = (headerValue(header, 'NAME') ?? headerValue(header, 'X-WR-CALNAME'))
     ?.replace(/\\([nN,;\\])/g, (_, c: string) => (c === 'n' || c === 'N' ? ' ' : c))
     .trim()
   return name || fallback
 }
 
-// X-APPLE-CALENDAR-COLOR (also X-WR-CALCOLOR) is #RRGGBB or #RRGGBBAA; the
-// <input type="color"> only takes #rrggbb, so the alpha is dropped.
+// The X- forms come first as they're exact (#RRGGBB or #RRGGBBAA), where COLOR
+// is only a colour name. <input type="color"> only takes #rrggbb.
 function calendarColorFromIcs(ics: string): string | null {
-  const unfolded = ics.replace(/\r?\n[ \t]/g, '')
-  const match = /^X-(?:APPLE-CALENDAR-COLOR|WR-CALCOLOR)(?:;[^:\r\n]*)?:\s*(#[0-9a-f]{6})(?:[0-9a-f]{2})?\s*$/im.exec(unfolded)
-  return match ? match[1]!.toLowerCase() : null
+  const header = calendarHeader(ics)
+  const exact = headerValue(header, 'X-APPLE-CALENDAR-COLOR') ?? headerValue(header, 'X-WR-CALCOLOR')
+  const named = headerValue(header, 'COLOR')
+  return (exact && normalizeHex(exact)) || (named && cssColorHex(named)) || null
 }
 
 const props = defineProps<{

@@ -5,6 +5,7 @@ import { safeFetchExternal } from '../dav/ssrf.js'
 import { fetchHolidayEvents, isHolidayUrl } from './holidays.js'
 import { parseExternalIcs } from './parseExternalIcs.js'
 import { expandCalendarObject } from './recurrence.js'
+import { readFeedMetadata, type FeedMetadata } from './rfc7986.js'
 import { registerEmbeddedTimezones } from './timezones.js'
 
 // Bounds how much work a single feed can force onto the server -- an
@@ -48,20 +49,33 @@ export function subscriptionCalendarId(url: string): string {
   return `sub:${createHash('sha256').update(normalizeUrl(url)).digest('hex').slice(0, 16)}`
 }
 
+async function fetchFeed(normalized: string): Promise<ICAL.Component> {
+  const { text } = await safeFetchExternal(normalized, { headers: { Accept: 'text/calendar' } })
+  return new ICAL.Component(parseExternalIcs(text))
+}
+
+/** A feed's own name, colour and refresh interval, for setting up a subscription. */
+export async function fetchSubscriptionMetadata(url: string): Promise<FeedMetadata> {
+  return readFeedMetadata(await fetchFeed(normalizeUrl(url)))
+}
+
 /**
  * Fetches and parses a read-only external ICS/WebCal feed -- not a CalDAV
  * collection, just a static (or semi-static) document some other calendar
  * publishes. No etags exist for this kind of resource, so a constant
  * placeholder is used; these events are never written back anywhere.
  */
-export async function fetchSubscriptionEvents(url: string, range: TimeRange): Promise<CalendarObject[]> {
+export async function fetchSubscriptionEvents(
+  url: string,
+  range: TimeRange,
+  onMetadata?: (metadata: FeedMetadata) => void,
+): Promise<CalendarObject[]> {
   // Built-in holiday calendars (`holidays:US`) are generated, not fetched.
   if (isHolidayUrl(url)) return fetchHolidayEvents(url, range)
   const normalized = normalizeUrl(url)
-  const { text } = await safeFetchExternal(normalized, { headers: { Accept: 'text/calendar' } })
+  const comp = await fetchFeed(normalized)
+  onMetadata?.(readFeedMetadata(comp))
   const calendarId = subscriptionCalendarId(url)
-
-  const comp = new ICAL.Component(parseExternalIcs(text))
   // The per-UID VCALENDARs built below carry the VEVENTs but not the feed's
   // VTIMEZONE components, so any TZID they reference (DTSTART;TZID=...)
   // would otherwise be unresolvable -- registering them globally here,

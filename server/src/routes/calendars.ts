@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type {
   CreateCalendarInput,
   CreateEventInput,
@@ -299,10 +300,17 @@ export async function calendarRoutes(app: FastifyInstance): Promise<void> {
       const events = await store.getEvents(dav, req.params.id, { start, end })
       const hrefs = [...new Set(events.map((e) => e.href))]
       const raw = await store.getRawObjects(dav, hrefs)
-      const ics = mergeIcsObjects(raw.map((r) => r.ics))
-
-      const calendars = await store.discoverCalendars(dav)
-      const name = calendars.find((c) => c.id === req.params.id)?.displayName ?? 'calendar'
+      const calendar = (await store.discoverCalendars(dav)).find((c) => c.id === req.params.id)
+      const name = calendar?.displayName ?? 'calendar'
+      const ics = mergeIcsObjects(
+        raw.map((r) => r.ics),
+        calendar && {
+          // Stable for this calendar across exports.
+          uid: createHash('sha256').update(`${dav.baseUrl}\n${dav.username}\n${calendar.id}`).digest('hex').slice(0, 32),
+          name,
+          color: calendar.color,
+        },
+      )
 
       reply
         .header('Content-Type', 'text/calendar; charset=utf-8')

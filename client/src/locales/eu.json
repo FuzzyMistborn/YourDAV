@@ -530,6 +530,7 @@
     "holidaysName": "Jaiegunak: {country}",
     "holidaysObservancesName": "Jaiegunak eta ospakizunak: {country}",
     "loadFailed": "Ezin izan da harpidetza kargatu",
+    "nameOptionalPlaceholder": "Izena (aukerakoa)",
     "namePlaceholder": "Izena",
     "observances": "Sartu ospakizunak (Amaren eguna, San Valentin eguna, Pazko igandea…)",
     "removeMessage": "«{name}» kendu nahi duzu? Zure harpidetza-zerrendatik soilik kentzen da; ez dio jatorrizko egutegiari eragiten.",

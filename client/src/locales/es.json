@@ -530,6 +530,7 @@
     "holidaysName": "Festivos de {country}",
     "holidaysObservancesName": "Festivos y celebraciones de {country}",
     "loadFailed": "No se ha podido cargar la suscripción",
+    "nameOptionalPlaceholder": "Nombre (opcional)",
     "namePlaceholder": "Nombre",
     "observances": "Incluir celebraciones (Día de la Madre, San Valentín, Domingo de Pascua…)",
     "removeMessage": "¿Quitar «{name}»? Solo se quita de tu lista de suscripciones; no afecta al calendario original.",

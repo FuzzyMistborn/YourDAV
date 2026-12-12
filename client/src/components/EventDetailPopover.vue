@@ -118,6 +118,9 @@ function formatReminder(minutesBefore: number): string {
       <p v-if="event.isRecurring" class="popover__badge">🔁 {{ $t('popover.recurring') }}</p>
       <p v-for="(alarm, i) in event.alarms" :key="i" class="popover__badge">⏰ {{ formatReminder(alarm.minutesBefore) }}</p>
       <p v-if="event.location" class="popover__row">📍 {{ event.location }}</p>
+      <p v-for="c in event.conferences" :key="c.url" class="popover__row popover__link">
+        🔗 <a :href="c.url" target="_blank" rel="noopener noreferrer">{{ c.label || c.url }}</a>
+      </p>
       <p v-if="event.description" class="popover__description">{{ event.description }}</p>
       <p class="popover__calendar">{{ calendarName }}</p>
 
@@ -206,6 +209,10 @@ function formatReminder(minutesBefore: number): string {
   font-size: 0.85rem;
   color: var(--color-text);
 }
+.popover__link {
+  overflow-wrap: anywhere;
+}
+
 .popover__description {
   margin: 0;
   font-size: 0.85rem;

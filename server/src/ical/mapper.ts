@@ -1,5 +1,6 @@
 import type { AlarmFields, CalendarObject, EventFields } from '@yourdav/shared'
 import ICAL from 'ical.js'
+import { readColor, readConferences, writeColor } from './rfc7986.js'
 import { ensureTimezoneRegistered, registerEmbeddedTimezones } from './timezones.js'
 import { addTime, cloneComponent } from './values.js'
 
@@ -93,7 +94,8 @@ export function buildCalendarObject(
     recurrenceId: opts.recurrenceId,
     isRecurring: opts.isRecurring ?? event.isRecurring(),
     rrule: opts.rrule ?? (rruleProp ? rruleProp.toString() : null),
-    color: (event.component.getFirstPropertyValue('color') as string | null) ?? null,
+    color: readColor(event.component),
+    conferences: readConferences(event.component),
     alarms: parseAlarms(event.component),
     rdate: parseRdates(event.component),
   }
@@ -310,9 +312,7 @@ export function buildVeventComponent(uid: string, fields: EventFields, base?: IC
   if (base) vevent.updatePropertyWithValue('last-modified', now)
 
   setRrule(vevent, fields.rrule)
-  // RFC 7986 COLOR -- a plain text value, unlike rrule, so no typed-value
-  // wrapper is needed before updatePropertyWithValue.
-  setText(vevent, 'color', fields.color)
+  writeColor(vevent, fields.color)
   setRdates(vevent, fields)
   setAlarms(vevent, fields)
   return vevent

@@ -530,6 +530,7 @@
     "holidaysName": "Jours fériés : {country}",
     "holidaysObservancesName": "Jours fériés et fêtes : {country}",
     "loadFailed": "Échec du chargement de l'abonnement",
+    "nameOptionalPlaceholder": "Nom (facultatif)",
     "namePlaceholder": "Nom",
     "observances": "Inclure les fêtes et célébrations (fête des Mères, Saint-Valentin, dimanche de Pâques…)",
     "removeMessage": "Retirer « {name} » ? Cela le retire seulement de votre liste d'abonnements ; le calendrier d'origine n'est pas affecté.",
