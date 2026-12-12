@@ -28,10 +28,13 @@ function parseAlarms(vevent: ICAL.Component): AlarmFields[] {
  * isDate is a calendar date, not an instant: toJSDate().toISOString()
  * would apply the runtime's local UTC offset and can shift it to the
  * adjacent day in any non-UTC timezone. Emit date-only values as a bare
- * "YYYY-MM-DD" string and only timed values as an ISO instant.
+ * "YYYY-MM-DD" string and only timed values as an ISO instant. A floating
+ * time isn't an instant either: it keeps no offset, so the client can read it
+ * in the viewer's zone rather than the server's.
  */
 export function icalTimeToString(t: ICAL.Time): string {
-  return t.isDate ? t.toString() : t.toJSDate().toISOString()
+  if (t.isDate || t.zone?.tzid === 'floating') return t.toString()
+  return t.toJSDate().toISOString()
 }
 
 function parseRdates(vevent: ICAL.Component): string[] {

@@ -27,6 +27,7 @@ import type {
   UpdateContactInput,
   UpdateEventInput,
 } from '@yourdav/shared'
+import { localizeFloating } from './lib/floatingTime.js'
 
 export class ApiRequestError extends Error {
   constructor(
@@ -78,6 +79,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T
 }
 
+const requestEvent = async (path: string, init?: RequestInit): Promise<CalendarObject> =>
+  localizeFloating(await request<CalendarObject>(path, init))
+const requestEvents = async (path: string): Promise<CalendarObject[]> =>
+  (await request<CalendarObject[]>(path)).map(localizeFloating)
+
 export interface StoredSubscription {
   id: string
   name: string
@@ -112,21 +118,28 @@ export const api = {
   acceptPendingShare: (pathOrToken: string) =>
     request<void>('/sharing/pending/accept', { method: 'POST', body: JSON.stringify({ pathOrToken }) }),
   listEvents: (calendarId: string, start: string, end: string) =>
-    request<CalendarObject[]>(
+    requestEvents(
       `/calendars/${calendarId}/events?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`,
     ),
   createEvent: (calendarId: string, body: CreateEventInput) =>
-    request<CalendarObject>(`/calendars/${calendarId}/events`, { method: 'POST', body: JSON.stringify(body) }),
-  updateEvent: (calendarId: string, uid: string, body: UpdateEventInput) =>
-    request<CalendarObject | { updatedSeries: CalendarObject; newSeries: CalendarObject }>(
+    requestEvent(`/calendars/${calendarId}/events`, { method: 'POST', body: JSON.stringify(body) }),
+  updateEvent: async (calendarId: string, uid: string, body: UpdateEventInput) => {
+    const result = await request<CalendarObject | { updatedSeries: CalendarObject; newSeries: CalendarObject }>(
       `/calendars/${calendarId}/events/${encodeURIComponent(uid)}`,
       { method: 'PUT', body: JSON.stringify(body) },
-    ),
-  deleteEvent: (calendarId: string, uid: string, body: DeleteEventInput) =>
-    request<CalendarObject | void>(`/calendars/${calendarId}/events/${encodeURIComponent(uid)}`, {
+    )
+    if ('newSeries' in result) {
+      return { updatedSeries: localizeFloating(result.updatedSeries), newSeries: localizeFloating(result.newSeries) }
+    }
+    return localizeFloating(result)
+  },
+  deleteEvent: async (calendarId: string, uid: string, body: DeleteEventInput) => {
+    const remaining = await request<CalendarObject | void>(`/calendars/${calendarId}/events/${encodeURIComponent(uid)}`, {
       method: 'DELETE',
       body: JSON.stringify(body),
-    }),
+    })
+    return remaining && localizeFloating(remaining)
+  },
   // Raw ICS for one event, as text (the export route sets a
   // Content-Disposition but still returns the body). Used to snapshot an
   // event before deleting it so the deletion can be undone.
@@ -142,11 +155,11 @@ export const api = {
     return res.text()
   },
   restoreEvent: (calendarId: string, uid: string, ics: string) =>
-    request<CalendarObject>(`/calendars/${calendarId}/events/${encodeURIComponent(uid)}/restore`, {
+    requestEvent(`/calendars/${calendarId}/events/${encodeURIComponent(uid)}/restore`, {
       method: 'POST',
       body: JSON.stringify({ ics }),
     }),
-  search: (q: string) => request<CalendarObject[]>(`/search?q=${encodeURIComponent(q)}`),
+  search: (q: string) => requestEvents(`/search?q=${encodeURIComponent(q)}`),
   importIcs: (calendarId: string, ics: string) =>
     request<{ imported: number; total: number; skipped: number }>(`/calendars/${calendarId}/import`, {
       method: 'POST',
@@ -171,7 +184,7 @@ export const api = {
     request<void>('/subscriptions', { method: 'PUT', body: JSON.stringify({ subscriptions }) }),
   getHolidayCountries: () => request<{ code: string; name: string }[]>('/subscriptions/holiday-countries'),
   getSubscriptionEvents: (url: string, start: string, end: string) =>
-    request<CalendarObject[]>(
+    requestEvents(
       `/subscriptions/events?url=${encodeURIComponent(url)}&start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`,
     ),
 
