@@ -1,6 +1,13 @@
 import type { EventFields } from '@yourdav/shared'
 import { describe, expect, it } from 'vitest'
-import { applyAll, applyThisAndFuture, applyThisOccurrence, deleteThisAndFuture, deleteThisOccurrence } from './editScope.js'
+import {
+  applyAll,
+  applyThisAndFuture,
+  applyThisOccurrence,
+  coversWholeSeries,
+  deleteThisAndFuture,
+  deleteThisOccurrence,
+} from './editScope.js'
 import { splitImportIcs } from './importIcs.js'
 import { calendarObjectToIcs, icsToCalendarObject } from './mapper.js'
 import { expandCalendarObject } from './recurrence.js'
@@ -190,5 +197,75 @@ describe('reading other publishers', () => {
       timezone: null, rrule: 'FREQ=DAILY;UNTIL=20261205T000000Z', color: null, alarms: [], rdate: [],
     }
     expect(calendarObjectToIcs('u', fields)).toMatch(/UNTIL=20261205\r\n/)
+  })
+})
+
+describe('"All events" and splits on less usual series', () => {
+  const still = { days: 0, milliseconds: 0 }
+  const periodOnly = calendar(
+    vevent('DTSTART:20261201T090000Z', 'DTEND:20261201T100000Z', 'RDATE;VALUE=PERIOD:20261205T100000Z/PT3H', 'SUMMARY:p'),
+  )
+  const fromPeriod = { summary: 'x', start: '2026-12-05T10:00:00.000Z', end: '2026-12-05T13:00:00.000Z' }
+  const at = '2026-12-05T10:00:00.000Z'
+  const spans = (ics: string) => expand(ics).map((e) => [e.start.slice(5, 16), e.end.slice(11, 16)])
+
+  it('renaming from a period occurrence moves nothing and lengthens nothing', () => {
+    const result = applyAll(periodOnly, edit(periodOnly, fromPeriod), still, at)
+    expect(spans(result)).toEqual([['12-01T09:00', '10:00'], ['12-05T10:00', '13:00']])
+  })
+
+  it('knows when "this and future" is the whole series', () => {
+    expect(coversWholeSeries(periodOnly, '2026-12-01T09:00:00.000Z')).toBe(true)
+    expect(coversWholeSeries(periodOnly, at)).toBe(false)
+  })
+
+  it('splits at a later period without doubling it', () => {
+    const { updatedIcs, newSeriesIcs } = applyThisAndFuture(periodOnly, at, edit(periodOnly, fromPeriod))
+    expect(spans(updatedIcs)).toEqual([['12-01T09:00', '10:00']])
+    expect(spans(newSeriesIcs)).toEqual([['12-05T10:00', '13:00']])
+  })
+
+  it('keeps an extra date on a floating series split east of UTC', () => {
+    const floating = calendar(
+      vevent('DTSTART:20261201T090000', 'DTEND:20261201T100000', 'RRULE:FREQ=DAILY;COUNT=2', 'RDATE:20261210T090000', 'SUMMARY:f'),
+    )
+    const fields = edit(floating, {
+      start: '2026-12-10T08:00:00.000Z',
+      end: '2026-12-10T09:00:00.000Z',
+      timezone: 'Europe/Paris',
+      rdate: ['2026-12-10T08:00:00.000Z'],
+    })
+    const { newSeriesIcs } = applyThisAndFuture(floating, '2026-12-10T09:00:00', fields)
+    expect(newSeriesIcs).toContain('RDATE:20261210T090000')
+  })
+
+  it("keeps DTEND's own zone and does not count a rename as a reschedule", () => {
+    const flight = calendar(
+      vevent('DTSTART;TZID=America/New_York:20261201T090000', 'DTEND;TZID=Europe/London:20261201T210000', 'SUMMARY:f'),
+    )
+    const result = applyAll(flight, edit(flight, { summary: 'renamed' }))
+    expect(result).toContain('DTEND;TZID=Europe/London:20261201T210000')
+    expect(result).not.toContain('SEQUENCE')
+  })
+
+  it('keeps DURATION when renamed from a later occurrence', () => {
+    const series = calendar(vevent(zoned[0]!, 'DURATION:PT1H', daily, 'SUMMARY:d'))
+    const fields = edit(series, { summary: 'x', start: second, end: '2026-12-02T15:00:00.000Z' })
+    const result = applyAll(series, fields, still, second)
+    expect(result).toContain('DURATION:PT1H')
+    expect(result).not.toContain('DTEND')
+    expect(result).not.toContain('SEQUENCE')
+  })
+
+  it('keeps a UID-less override with its series on import', () => {
+    const loose = (...lines: string[]) => ['BEGIN:VEVENT', ...lines, 'END:VEVENT']
+    const groups = splitImportIcs(
+      calendar(
+        loose('DTSTART:20261201T090000Z', 'RRULE:FREQ=DAILY;COUNT=3', 'SUMMARY:s'),
+        loose('RECURRENCE-ID:20261202T090000Z', 'DTSTART:20261202T120000Z', 'SUMMARY:moved'),
+      ),
+    )
+    expect(groups).toHaveLength(1)
+    expect(expand(groups[0]!).map((e) => e.start.slice(11, 13))).toEqual(['09', '12', '09'])
   })
 })

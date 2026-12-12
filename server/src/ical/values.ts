@@ -64,3 +64,20 @@ export function periodsOf(prop: ICAL.Property): Period[] {
     return { start, end }
   })
 }
+
+/**
+ * Gives a UID to events lacking the required one. A UID-less override joins
+ * the UID-less series if there is exactly one; otherwise it stands alone.
+ */
+export function assignMissingUids(vevents: ICAL.Component[], newUid: (index: number) => string): void {
+  const loose = vevents.filter((v) => !v.getFirstPropertyValue('uid'))
+  const series = loose.filter((v) => !v.hasProperty('recurrence-id') && (v.hasProperty('rrule') || v.hasProperty('rdate')))
+  loose.forEach((vevent, index) => {
+    if (vevent.hasProperty('recurrence-id') && series.length === 1) return
+    vevent.removeAllProperties('recurrence-id')
+    vevent.updatePropertyWithValue('uid', newUid(index))
+  })
+  for (const vevent of loose) {
+    if (!vevent.getFirstPropertyValue('uid')) vevent.updatePropertyWithValue('uid', series[0]!.getFirstPropertyValue('uid')!)
+  }
+}

@@ -2,7 +2,7 @@ import ICAL from 'ical.js'
 import { config } from '../config.js'
 import { parseExternalIcs } from './parseExternalIcs.js'
 import { registerEmbeddedTimezones } from './timezones.js'
-import { cloneComponent } from './values.js'
+import { assignMissingUids, cloneComponent } from './values.js'
 
 // The cap on events a single import can create lives in
 // config.maxImportEvents (MAX_IMPORT_EVENTS) -- each accepted group becomes
@@ -41,6 +41,8 @@ export function splitImportIcsCapped(
   const vevents = comp.getAllSubcomponents('vevent')
   if (vevents.length === 0) return { groups: [], skipped: 0 }
   registerEmbeddedTimezones(comp)
+  // UID is required, but an event without one is still an event.
+  assignMissingUids(vevents, () => crypto.randomUUID())
 
   // Imported VEVENTs keep referencing their original TZIDs (e.g.
   // DTSTART;TZID=America/New_York:...), but each import group becomes its
@@ -56,8 +58,7 @@ export function splitImportIcsCapped(
 
   const groups = new Map<string, ICAL.Component[]>()
   for (const vevent of vevents) {
-    // UID is required, but an event without one is still an event.
-    const uid = (vevent.getFirstPropertyValue('uid') as string | null) ?? crypto.randomUUID()
+    const uid = vevent.getFirstPropertyValue('uid') as string
     const group = groups.get(uid) ?? []
     group.push(vevent)
     groups.set(uid, group)

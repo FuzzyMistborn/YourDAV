@@ -1,7 +1,7 @@
 import type { EventFields, EventShift } from '@yourdav/shared'
 import ICAL from 'ical.js'
 import { buildVeventComponent } from './mapper.js'
-import { registerEmbeddedTimezones } from './timezones.js'
+import { ensureTimezoneRegistered, registerEmbeddedTimezones } from './timezones.js'
 import { addTime, cloneComponent, occurrenceTime, periodsOf, setTime } from './values.js'
 
 function parseCalendar(ics: string): ICAL.Component {
@@ -80,6 +80,28 @@ function truncateRrule(master: ICAL.Component, boundary: ICAL.Time): void {
   recur.until = until.isDate || until.zone.tzid === 'floating' ? until : until.convertToZone(ICAL.Timezone.utcTimezone)
   recur.count = null
   rrule.setValue(recur)
+}
+
+/** The length of the RDATE period starting at `recurrenceId`, if there is one. */
+function periodLength(master: ICAL.Component, recurrenceId: string): ICAL.Duration | null {
+  const target = occurrenceTime(recurrenceId, startOf(master))
+  const period = master
+    .getAllProperties('rdate')
+    .filter((p) => p.type === 'period')
+    .flatMap(periodsOf)
+    .find((p) => p.start.compare(target) === 0)
+  return period ? period.end.subtractDateTz(period.start) : null
+}
+
+/**
+ * Whether "this and future" from `recurrenceId` means the whole of a series
+ * made of extra dates only: with no RRULE to truncate, its DTSTART can't be
+ * split off.
+ */
+export function coversWholeSeries(ics: string, recurrenceId: string): boolean {
+  const master = getMaster(parseCalendar(ics))
+  const start = startOf(master)
+  return !master.hasProperty('rrule') && occurrenceTime(recurrenceId, start).compare(start) === 0
 }
 
 /** this-occurrence edit: replace/insert an override VEVENT with RECURRENCE-ID. */
@@ -193,7 +215,7 @@ function carryExdates(master: ICAL.Component, exdates: ICAL.Time[], oldStart: IC
  * there's no sensible delta to compute, so overrides are dropped in that
  * one case only, same as the old blanket behavior.
  */
-export function applyAll(ics: string, fields: EventFields, shift?: EventShift): string {
+export function applyAll(ics: string, fields: EventFields, shift?: EventShift, recurrenceId?: string | null): string {
   const comp = parseCalendar(ics)
   const master = getMaster(comp)
   const uid = master.getFirstPropertyValue('uid') as string
@@ -216,26 +238,49 @@ export function applyAll(ics: string, fields: EventFields, shift?: EventShift): 
     // duration, zone and all-day-ness `fields` carry.
     const fieldEvent = new ICAL.Event(newMaster)
     const fieldStart = fieldEvent.startDate
-    const duration = fieldEvent.endDate.subtractDate(fieldStart)
-    let movedStart: ICAL.Time
-    if (oldMasterDtstart.isDate === fieldStart.isDate) {
-      movedStart = fieldStart.isDate ? oldMasterDtstart.clone() : oldMasterDtstart.convertToZone(fieldStart.zone)
-      movedStart.addDuration(
-        new ICAL.Duration({ days: shift.days, seconds: Math.trunc(shift.milliseconds / 1000) }),
-      )
+    const fieldEnd = fieldEvent.endDate
+    const oldDuration = new ICAL.Event(master, { strictExceptions: false }).duration
+    // An occurrence from an RDATE period has its own length, which only
+    // becomes the series' if the user changed it.
+    const openedDuration = (recurrenceId && periodLength(master, recurrenceId)) || oldDuration
+    let duration = fieldEvent.duration
+    if (duration.toSeconds() === openedDuration.toSeconds()) duration = oldDuration
+
+    const unmoved =
+      shift.days === 0 &&
+      shift.milliseconds === 0 &&
+      duration.toSeconds() === oldDuration.toSeconds() &&
+      oldMasterDtstart.isDate === fieldStart.isDate &&
+      (oldMasterDtstart.zone.tzid === 'floating' || oldMasterDtstart.zone.tzid === fieldStart.zone.tzid)
+    if (unmoved) {
+      // Keep the master's times as written (floating, DURATION, DTEND's own zone).
+      const original = cloneComponent(master)
+      for (const name of ['dtstart', 'dtend', 'duration']) {
+        newMaster.removeAllProperties(name)
+        for (const prop of original.getAllProperties(name)) newMaster.addProperty(prop)
+      }
     } else {
-      // All-day toggled: the series' own date, with the new time of day.
-      movedStart = fieldStart.clone()
-      movedStart.year = oldMasterDtstart.year
-      movedStart.month = oldMasterDtstart.month
-      movedStart.day = oldMasterDtstart.day
-      movedStart.addDuration(new ICAL.Duration({ days: shift.days }))
+      let movedStart: ICAL.Time
+      if (oldMasterDtstart.isDate === fieldStart.isDate) {
+        movedStart = fieldStart.isDate ? oldMasterDtstart.clone() : oldMasterDtstart.convertToZone(fieldStart.zone)
+        movedStart.addDuration(
+          new ICAL.Duration({ days: shift.days, seconds: Math.trunc(shift.milliseconds / 1000) }),
+        )
+      } else {
+        // All-day toggled: the series' own date, with the new time of day.
+        movedStart = fieldStart.clone()
+        movedStart.year = oldMasterDtstart.year
+        movedStart.month = oldMasterDtstart.month
+        movedStart.day = oldMasterDtstart.day
+        movedStart.addDuration(new ICAL.Duration({ days: shift.days }))
+      }
+      let movedEnd = movedStart.clone()
+      movedEnd.addDuration(duration)
+      if (!movedEnd.isDate && fieldEnd.zone.tzid !== fieldStart.zone.tzid) movedEnd = movedEnd.convertToZone(fieldEnd.zone)
+      newMaster.removeAllProperties('duration')
+      setTime(newMaster, 'dtstart', movedStart)
+      setTime(newMaster, 'dtend', movedEnd)
     }
-    const movedEnd = movedStart.clone()
-    movedEnd.addDuration(duration)
-    newMaster.removeAllProperties('duration')
-    setTime(newMaster, 'dtstart', movedStart)
-    setTime(newMaster, 'dtend', movedEnd)
   }
 
   const newMasterDtstart = startOf(newMaster)
@@ -257,6 +302,19 @@ export function applyAll(ics: string, fields: EventFields, shift?: EventShift): 
 
   ICAL.helpers.updateTimezones(comp)
   return comp.toString()
+}
+
+/**
+ * A submitted RDATE, comparable with `boundary`. The editor sends instants even
+ * for a floating series, meaning their reading in its own zone.
+ */
+function extraDate(iso: string, boundary: ICAL.Time, timezone: string | null): ICAL.Time {
+  if (boundary.isDate || boundary.zone.tzid !== 'floating' || iso.length === 10) return occurrenceTime(iso, boundary)
+  ensureTimezoneRegistered(timezone)
+  const zone = (timezone && ICAL.TimezoneService.get(timezone)) || ICAL.Timezone.utcTimezone
+  const time = ICAL.Time.fromJSDate(new Date(iso), true).convertToZone(zone)
+  time.zone = ICAL.Timezone.localTimezone
+  return time
 }
 
 /**
@@ -317,7 +375,8 @@ export function applyThisAndFuture(
   // Extra and excluded dates go with whichever half of the series they fall in.
   const base = cloneComponent(master)
   base.removeAllProperties('exdate')
-  filterDates(base, 'rdate', fromBoundary)
+  // Without an RRULE, a period at the boundary becomes the new DTSTART itself.
+  filterDates(base, 'rdate', carriedRrule ? fromBoundary : (start) => start.compare(boundary) > 0)
   const laterExdates = master
     .getAllProperties('exdate')
     .flatMap((p) => p.getValues() as ICAL.Time[])
@@ -330,7 +389,7 @@ export function applyThisAndFuture(
   const newFields: EventFields = {
     ...fields,
     rrule: fields.rrule ?? (carriedRrule ? carriedRrule.toString() : null),
-    rdate: fields.rdate.filter((iso) => fromBoundary(occurrenceTime(iso, boundary))),
+    rdate: fields.rdate.filter((iso) => fromBoundary(extraDate(iso, boundary, fields.timezone))),
   }
 
   const newComp = new ICAL.Component(['vcalendar', [], []])
