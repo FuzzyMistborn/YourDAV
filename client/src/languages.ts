@@ -56,6 +56,12 @@ export const LANGUAGE_REGISTRY = {
     calendarLocale: () => import('@fullcalendar/vue3/locales/es'),
     regional: { weekStart: 'monday', timeFormat: '24h', addressFormat: 'intl' },
   },
+  eu: {
+    name: 'Euskara',
+    catalog: () => import('./locales/eu.json'),
+    calendarLocale: () => import('@fullcalendar/vue3/locales/eu'),
+    regional: { weekStart: 'monday', timeFormat: '24h', addressFormat: 'intl' },
+  },
 } as const satisfies Record<string, LanguageDefinition>
 
 export type Locale = keyof typeof LANGUAGE_REGISTRY
