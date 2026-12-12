@@ -8,10 +8,13 @@ import { DateTime } from 'luxon'
  * Undefined when the event stops repeating: it then lands where the dialog says.
  */
 export function seriesShift(
-  event: Pick<CalendarObject, 'start' | 'allDay' | 'timezone'>,
+  event: Pick<CalendarObject, 'start' | 'allDay' | 'timezone' | 'isRecurring' | 'rrule' | 'rdate'>,
   fields: EventFields,
 ): EventShift | undefined {
-  if (!fields.rrule && !fields.rdate?.length) return undefined
+  // A series with neither came from RDATE periods, which the editor doesn't
+  // show and saving keeps: it goes on repeating.
+  const periodsOnly = event.isRecurring && !event.rrule && !event.rdate.length
+  if (!fields.rrule && !fields.rdate?.length && !periodsOnly) return undefined
 
   // Wall-clock readings, re-labelled as UTC so DST can't skew the difference.
   const wall = (iso: string, allDay: boolean, zone: string): DateTime =>

@@ -1,7 +1,8 @@
 import type { EventFields, EventShift } from '@yourdav/shared'
 import ICAL from 'ical.js'
 import { buildVeventComponent } from './mapper.js'
-import { registerEmbeddedTimezones } from './timezones.js'
+import { ensureTimezoneRegistered, registerEmbeddedTimezones } from './timezones.js'
+import { addTime, cloneComponent, occurrenceTime, periodsOf, setTime } from './values.js'
 
 function parseCalendar(ics: string): ICAL.Component {
   const comp = new ICAL.Component(ICAL.parse(ics))
@@ -19,19 +20,33 @@ function getRecurrenceId(vevent: ICAL.Component): ICAL.Time | null {
   return vevent.getFirstPropertyValue('recurrence-id') as ICAL.Time | null
 }
 
-/** Whether the master's own DTSTART is DATE-typed (all-day) -- the value type a
- * RECURRENCE-ID/boundary must match, regardless of what an edit's new fields say. */
-function masterIsAllDay(master: ICAL.Component): boolean {
-  return (master.getFirstPropertyValue('dtstart') as ICAL.Time).isDate
+function startOf(vevent: ICAL.Component): ICAL.Time {
+  return vevent.getFirstPropertyValue('dtstart') as ICAL.Time
 }
 
-// For all-day (DATE-typed) instants, fromJSDate would convert through the
-// JS Date first (shifting across a UTC/local boundary depending on the
-// server's own timezone) -- fromDateString builds a real DATE-typed value
-// directly from the date portion of the ISO string, with no conversion to
-// go wrong. Same fix as buildVeventComponent's dtstart/dtend (mapper.ts).
-function icalTimeFromIso(iso: string, allDay: boolean): ICAL.Time {
-  return allDay ? ICAL.Time.fromDateString(iso.slice(0, 10)) : ICAL.Time.fromJSDate(new Date(iso), true)
+// What a reschedule changes, as far as anyone invited is concerned (RFC 5545 SEQUENCE).
+const SIGNIFICANT = ['dtstart', 'dtend', 'duration', 'rrule', 'rdate', 'exdate', 'status']
+
+function schedule(vevent: ICAL.Component): string {
+  return SIGNIFICANT.flatMap((name) => vevent.getAllProperties(name).map((p) => p.toICALString())).join('\n')
+}
+
+/** Bumps SEQUENCE when `next` reschedules `previous`. */
+function revise(previous: ICAL.Component, next: ICAL.Component): void {
+  if (schedule(previous) === schedule(next)) return
+  const sequence = Number(previous.getFirstPropertyValue('sequence') ?? 0)
+  next.updatePropertyWithValue('sequence', sequence + 1)
+}
+
+/** Keeps only the RDATE or EXDATE values that `keep` accepts, by start time. */
+function filterDates(vevent: ICAL.Component, name: 'rdate' | 'exdate', keep: (start: ICAL.Time) => boolean): void {
+  for (const prop of vevent.getAllProperties(name)) {
+    const values = prop.getValues()
+    const starts = prop.type === 'period' ? periodsOf(prop).map((p) => p.start) : (values as ICAL.Time[])
+    const kept = values.filter((_, i) => keep(starts[i]!))
+    if (kept.length === 0) vevent.removeProperty(prop)
+    else if (kept.length < values.length) prop.setValues(kept)
+  }
 }
 
 /** Number of `recur`'s own occurrences (starting at `dtstart`) that fall strictly before `boundary`. */
@@ -61,9 +76,32 @@ function truncateRrule(master: ICAL.Component, boundary: ICAL.Time): void {
   } else {
     until.addDuration(ICAL.Duration.fromString('-P0DT0H0M1S'))
   }
-  recur.until = until
+  // UNTIL is UTC when DTSTART has a zone.
+  recur.until = until.isDate || until.zone.tzid === 'floating' ? until : until.convertToZone(ICAL.Timezone.utcTimezone)
   recur.count = null
   rrule.setValue(recur)
+}
+
+/** The length of the RDATE period starting at `recurrenceId`, if there is one. */
+function periodLength(master: ICAL.Component, recurrenceId: string): ICAL.Duration | null {
+  const target = occurrenceTime(recurrenceId, startOf(master))
+  const period = master
+    .getAllProperties('rdate')
+    .filter((p) => p.type === 'period')
+    .flatMap(periodsOf)
+    .find((p) => p.start.compare(target) === 0)
+  return period ? period.end.subtractDateTz(period.start) : null
+}
+
+/**
+ * Whether "this and future" from `recurrenceId` means the whole of a series
+ * made of extra dates only: with no RRULE to truncate, its DTSTART can't be
+ * split off.
+ */
+export function coversWholeSeries(ics: string, recurrenceId: string): boolean {
+  const master = getMaster(parseCalendar(ics))
+  const start = startOf(master)
+  return !master.hasProperty('rrule') && occurrenceTime(recurrenceId, start).compare(start) === 0
 }
 
 /** this-occurrence edit: replace/insert an override VEVENT with RECURRENCE-ID. */
@@ -71,14 +109,18 @@ export function applyThisOccurrence(ics: string, recurrenceId: string, fields: E
   const comp = parseCalendar(ics)
   const master = getMaster(comp)
   const uid = master.getFirstPropertyValue('uid') as string
-  const target = icalTimeFromIso(recurrenceId, masterIsAllDay(master))
+  const target = occurrenceTime(recurrenceId, startOf(master))
 
+  let existing: ICAL.Component | null = null
   for (const v of comp.getAllSubcomponents('vevent')) {
     const rid = getRecurrenceId(v)
     // Compare as ICAL.Time, not stringified instants: recurrenceId may
     // arrive as a bare YYYY-MM-DD (all-day series) or a full ISO instant,
     // and rid.toJSDate().toISOString() is server-TZ-dependent for DATE values.
-    if (rid && rid.compare(target) === 0) comp.removeSubcomponent(v)
+    if (rid && rid.compare(target) === 0) {
+      existing = v
+      comp.removeSubcomponent(v)
+    }
   }
 
   // An override (RECURRENCE-ID) VEVENT must never carry its own RRULE per
@@ -89,8 +131,23 @@ export function applyThisOccurrence(ics: string, recurrenceId: string, fields: E
   // overridden occurrence), so it currently reconstructs and resends the
   // inherited RRULE even for a `scope: 'this'` edit. Defensively strip it
   // here regardless of what the client sent, rather than trusting it.
-  const override = buildVeventComponent(uid, { ...fields, rrule: null })
-  override.updatePropertyWithValue('recurrence-id', icalTimeFromIso(recurrenceId, masterIsAllDay(master)))
+  const base = cloneComponent(existing ?? master)
+  for (const name of ['rrule', 'rdate', 'exdate', 'recurrence-id']) base.removeAllProperties(name)
+  const override = buildVeventComponent(uid, { ...fields, rrule: null, rdate: [] }, base)
+
+  let previous = existing
+  if (!previous) {
+    // The occurrence as the series had it.
+    previous = cloneComponent(base)
+    const event = new ICAL.Event(master)
+    const end = target.clone()
+    end.addDuration(event.duration)
+    setTime(previous, 'dtstart', target)
+    setTime(previous, 'dtend', end)
+    previous.removeAllProperties('duration')
+  }
+  revise(previous, override)
+  addTime(override, 'recurrence-id', target)
   comp.addSubcomponent(override)
   ICAL.helpers.updateTimezones(comp)
   return comp.toString()
@@ -106,12 +163,16 @@ export function applyThisOccurrence(ics: string, recurrenceId: string, fields: E
  * series") by shifting both the recurrence-id (which slot it fills) and its
  * own dtstart/dtend (its actual time) by the same amount the master moved.
  */
-function shiftOverride(override: ICAL.Component, delta: ICAL.Duration): void {
+function shiftOverride(override: ICAL.Component, delta: ICAL.Duration, seriesStart: ICAL.Time): void {
   const rid = getRecurrenceId(override)
   if (rid) {
-    const shifted = rid.clone()
+    // In the series' (possibly new) zone, as RECURRENCE-ID must be. Converting
+    // from floating keeps the wall-clock reading.
+    const shifted = seriesStart.isDate ? rid.clone() : rid.convertToZone(seriesStart.zone)
     shifted.addDuration(delta)
-    override.updatePropertyWithValue('recurrence-id', shifted)
+    const range = override.getFirstProperty('recurrence-id')!.getParameter('range')
+    setTime(override, 'recurrence-id', shifted)
+    if (range) override.getFirstProperty('recurrence-id')!.setParameter('range', range)
   }
   for (const prop of ['dtstart', 'dtend'] as const) {
     const value = override.getFirstPropertyValue(prop) as ICAL.Time | null
@@ -137,11 +198,8 @@ function carryExdates(master: ICAL.Component, exdates: ICAL.Time[], oldStart: IC
   for (const exdate of exdates) {
     let moved = wall(exdate.isDate ? exdate : exdate.convertToZone(oldStart.zone))
     moved.addDuration(delta)
-    if (!moved.isDate) {
-      moved.zone = newStart.zone
-      moved = moved.convertToZone(ICAL.Timezone.utcTimezone)
-    }
-    master.addPropertyWithValue('exdate', moved)
+    if (!moved.isDate) moved.zone = newStart.zone
+    addTime(master, 'exdate', moved)
   }
 }
 
@@ -157,7 +215,7 @@ function carryExdates(master: ICAL.Component, exdates: ICAL.Time[], oldStart: IC
  * there's no sensible delta to compute, so overrides are dropped in that
  * one case only, same as the old blanket behavior.
  */
-export function applyAll(ics: string, fields: EventFields, shift?: EventShift): string {
+export function applyAll(ics: string, fields: EventFields, shift?: EventShift, recurrenceId?: string | null): string {
   const comp = parseCalendar(ics)
   const master = getMaster(comp)
   const uid = master.getFirstPropertyValue('uid') as string
@@ -169,48 +227,94 @@ export function applyAll(ics: string, fields: EventFields, shift?: EventShift): 
   for (const v of comp.getAllSubcomponents('vevent')) {
     comp.removeSubcomponent(v)
   }
-  const newMaster = buildVeventComponent(uid, fields)
+  const base = cloneComponent(master)
+  base.removeAllProperties('exdate')
+  const newMaster = buildVeventComponent(uid, fields, base)
   comp.addSubcomponent(newMaster)
 
   if (shift) {
     // `fields` describe one occurrence, not the master: move the master's own
     // start by the delta (wall-clock, so it survives DST) and keep the
     // duration, zone and all-day-ness `fields` carry.
-    const fieldStart = newMaster.getFirstPropertyValue('dtstart') as ICAL.Time
-    const fieldEnd = newMaster.getFirstPropertyValue('dtend') as ICAL.Time
-    const duration = fieldEnd.subtractDate(fieldStart)
-    let movedStart: ICAL.Time
-    if (oldMasterDtstart.isDate === fieldStart.isDate) {
-      movedStart = fieldStart.isDate ? oldMasterDtstart.clone() : oldMasterDtstart.convertToZone(fieldStart.zone)
-      movedStart.addDuration(
-        new ICAL.Duration({ days: shift.days, seconds: Math.trunc(shift.milliseconds / 1000) }),
-      )
+    const fieldEvent = new ICAL.Event(newMaster)
+    const fieldStart = fieldEvent.startDate
+    const fieldEnd = fieldEvent.endDate
+    const oldDuration = new ICAL.Event(master, { strictExceptions: false }).duration
+    // An occurrence from an RDATE period has its own length, which only
+    // becomes the series' if the user changed it.
+    const openedDuration = (recurrenceId && periodLength(master, recurrenceId)) || oldDuration
+    let duration = fieldEvent.duration
+    if (duration.toSeconds() === openedDuration.toSeconds()) duration = oldDuration
+
+    const unmoved =
+      shift.days === 0 &&
+      shift.milliseconds === 0 &&
+      duration.toSeconds() === oldDuration.toSeconds() &&
+      oldMasterDtstart.isDate === fieldStart.isDate &&
+      (oldMasterDtstart.zone.tzid === 'floating' || oldMasterDtstart.zone.tzid === fieldStart.zone.tzid)
+    if (unmoved) {
+      // Keep the master's times as written (floating, DURATION, DTEND's own zone).
+      const original = cloneComponent(master)
+      for (const name of ['dtstart', 'dtend', 'duration']) {
+        newMaster.removeAllProperties(name)
+        for (const prop of original.getAllProperties(name)) newMaster.addProperty(prop)
+      }
     } else {
-      // All-day toggled: the series' own date, with the new time of day.
-      movedStart = fieldStart.clone()
-      movedStart.year = oldMasterDtstart.year
-      movedStart.month = oldMasterDtstart.month
-      movedStart.day = oldMasterDtstart.day
-      movedStart.addDuration(new ICAL.Duration({ days: shift.days }))
+      let movedStart: ICAL.Time
+      if (oldMasterDtstart.isDate === fieldStart.isDate) {
+        movedStart = fieldStart.isDate ? oldMasterDtstart.clone() : oldMasterDtstart.convertToZone(fieldStart.zone)
+        movedStart.addDuration(
+          new ICAL.Duration({ days: shift.days, seconds: Math.trunc(shift.milliseconds / 1000) }),
+        )
+      } else {
+        // All-day toggled: the series' own date, with the new time of day.
+        movedStart = fieldStart.clone()
+        movedStart.year = oldMasterDtstart.year
+        movedStart.month = oldMasterDtstart.month
+        movedStart.day = oldMasterDtstart.day
+        movedStart.addDuration(new ICAL.Duration({ days: shift.days }))
+      }
+      let movedEnd = movedStart.clone()
+      movedEnd.addDuration(duration)
+      if (!movedEnd.isDate && fieldEnd.zone.tzid !== fieldStart.zone.tzid) movedEnd = movedEnd.convertToZone(fieldEnd.zone)
+      newMaster.removeAllProperties('duration')
+      setTime(newMaster, 'dtstart', movedStart)
+      setTime(newMaster, 'dtend', movedEnd)
     }
-    const movedEnd = movedStart.clone()
-    movedEnd.addDuration(duration)
-    newMaster.updatePropertyWithValue('dtstart', movedStart)
-    newMaster.updatePropertyWithValue('dtend', movedEnd)
   }
 
-  const newMasterDtstart = newMaster.getFirstPropertyValue('dtstart') as ICAL.Time
+  const newMasterDtstart = startOf(newMaster)
   if (oldMasterDtstart.isDate === newMasterDtstart.isDate) {
-    const delta = newMasterDtstart.subtractDate(oldMasterDtstart)
+    // A floating series that gains a zone keeps its wall-clock reading, so
+    // measure the move from that reading in the new zone.
+    const anchor =
+      !oldMasterDtstart.isDate && oldMasterDtstart.zone.tzid === 'floating'
+        ? oldMasterDtstart.convertToZone(newMasterDtstart.zone)
+        : oldMasterDtstart
+    const delta = newMasterDtstart.subtractDate(anchor)
     for (const override of overrides) {
-      shiftOverride(override, delta)
+      shiftOverride(override, delta, newMasterDtstart)
       comp.addSubcomponent(override)
     }
-    if (fields.rrule) carryExdates(newMaster, exdates, oldMasterDtstart, newMasterDtstart)
+    if (fields.rrule || newMaster.hasProperty('rdate')) carryExdates(newMaster, exdates, anchor, newMasterDtstart)
   }
+  revise(master, newMaster)
 
   ICAL.helpers.updateTimezones(comp)
   return comp.toString()
+}
+
+/**
+ * A submitted RDATE, comparable with `boundary`. The editor sends instants even
+ * for a floating series, meaning their reading in its own zone.
+ */
+function extraDate(iso: string, boundary: ICAL.Time, timezone: string | null): ICAL.Time {
+  if (boundary.isDate || boundary.zone.tzid !== 'floating' || iso.length === 10) return occurrenceTime(iso, boundary)
+  ensureTimezoneRegistered(timezone)
+  const zone = (timezone && ICAL.TimezoneService.get(timezone)) || ICAL.Timezone.utcTimezone
+  const time = ICAL.Time.fromJSDate(new Date(iso), true).convertToZone(zone)
+  time.zone = ICAL.Timezone.localTimezone
+  return time
 }
 
 /**
@@ -242,7 +346,9 @@ export function applyThisAndFuture(
 ): { updatedIcs: string; newSeriesIcs: string; newUid: string } {
   const comp = parseCalendar(ics)
   const master = getMaster(comp)
-  const boundary = icalTimeFromIso(recurrenceId, masterIsAllDay(master))
+  const boundary = occurrenceTime(recurrenceId, startOf(master))
+  const previous = cloneComponent(master)
+  const fromBoundary = (start: ICAL.Time): boolean => start.compare(boundary) >= 0
 
   // getFirstPropertyValue returns the underlying Recur object by reference, not
   // a copy -- truncateRrule mutates it in place, so this must be cloned before
@@ -266,26 +372,41 @@ export function applyThisAndFuture(
   }
   truncateRrule(master, boundary)
 
+  // Extra and excluded dates go with whichever half of the series they fall in.
+  const base = cloneComponent(master)
+  base.removeAllProperties('exdate')
+  // Without an RRULE, a period at the boundary becomes the new DTSTART itself.
+  filterDates(base, 'rdate', carriedRrule ? fromBoundary : (start) => start.compare(boundary) > 0)
+  const laterExdates = master
+    .getAllProperties('exdate')
+    .flatMap((p) => p.getValues() as ICAL.Time[])
+    .filter(fromBoundary)
+  filterDates(master, 'rdate', (start) => !fromBoundary(start))
+  filterDates(master, 'exdate', (start) => !fromBoundary(start))
+  revise(previous, master)
+
   const newUid = crypto.randomUUID()
   const newFields: EventFields = {
     ...fields,
     rrule: fields.rrule ?? (carriedRrule ? carriedRrule.toString() : null),
+    rdate: fields.rdate.filter((iso) => fromBoundary(extraDate(iso, boundary, fields.timezone))),
   }
 
   const newComp = new ICAL.Component(['vcalendar', [], []])
   newComp.updatePropertyWithValue('prodid', '-//calendar//standalone//EN')
   newComp.updatePropertyWithValue('version', '2.0')
-  const newMaster = buildVeventComponent(newUid, newFields)
+  const newMaster = buildVeventComponent(newUid, newFields, base)
   newComp.addSubcomponent(newMaster)
 
-  const newMasterDtstart = newMaster.getFirstPropertyValue('dtstart') as ICAL.Time
+  const newMasterDtstart = startOf(newMaster)
   if (boundary.isDate === newMasterDtstart.isDate) {
     const delta = newMasterDtstart.subtractDate(boundary)
     for (const override of migratedOverrides) {
       override.updatePropertyWithValue('uid', newUid)
-      shiftOverride(override, delta)
+      shiftOverride(override, delta, newMasterDtstart)
       newComp.addSubcomponent(override)
     }
+    carryExdates(newMaster, laterExdates, boundary, newMasterDtstart)
   }
 
   ICAL.helpers.updateTimezones(comp)
@@ -298,7 +419,8 @@ export function applyThisAndFuture(
 export function deleteThisOccurrence(ics: string, recurrenceId: string): string {
   const comp = parseCalendar(ics)
   const master = getMaster(comp)
-  const target = icalTimeFromIso(recurrenceId, masterIsAllDay(master))
+  const previous = cloneComponent(master)
+  const target = occurrenceTime(recurrenceId, startOf(master))
 
   for (const v of comp.getAllSubcomponents('vevent')) {
     const rid = getRecurrenceId(v)
@@ -306,10 +428,11 @@ export function deleteThisOccurrence(ics: string, recurrenceId: string): string 
     if (rid && rid.compare(target) === 0) comp.removeSubcomponent(v)
   }
 
-  // Build a fresh ICAL.Time for the EXDATE rather than reusing `target`,
-  // which the compare loop above holds -- no shared reference into the
-  // serialized component.
-  master.addPropertyWithValue('exdate', icalTimeFromIso(recurrenceId, masterIsAllDay(master)))
+  // A fresh ICAL.Time rather than `target`, which the compare loop above holds
+  // -- no shared reference into the serialized component.
+  addTime(master, 'exdate', occurrenceTime(recurrenceId, startOf(master)))
+  revise(previous, master)
+  ICAL.helpers.updateTimezones(comp)
   return comp.toString()
 }
 
@@ -317,7 +440,8 @@ export function deleteThisOccurrence(ics: string, recurrenceId: string): string 
 export function deleteThisAndFuture(ics: string, recurrenceId: string): string {
   const comp = parseCalendar(ics)
   const master = getMaster(comp)
-  const boundary = icalTimeFromIso(recurrenceId, masterIsAllDay(master))
+  const previous = cloneComponent(master)
+  const boundary = occurrenceTime(recurrenceId, startOf(master))
 
   for (const v of comp.getAllSubcomponents('vevent')) {
     if (v === master) continue
@@ -325,6 +449,8 @@ export function deleteThisAndFuture(ics: string, recurrenceId: string): string {
     if (rid && rid.compare(boundary) >= 0) comp.removeSubcomponent(v)
   }
   truncateRrule(master, boundary)
-
+  filterDates(master, 'rdate', (start) => start.compare(boundary) < 0)
+  revise(previous, master)
+  ICAL.helpers.updateTimezones(comp)
   return comp.toString()
 }

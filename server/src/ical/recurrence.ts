@@ -2,6 +2,7 @@ import type { CalendarObject, TimeRange } from '@yourdav/shared'
 import ICAL from 'ical.js'
 import { buildCalendarObject, icalTimeToString } from './mapper.js'
 import { registerEmbeddedTimezones } from './timezones.js'
+import { periodsOf, type Period } from './values.js'
 
 // Safety cap on the number of *in-range* occurrences we'll materialize for
 // a single series -- an open-ended RRULE (no UNTIL/COUNT) still can't spin
@@ -18,6 +19,21 @@ const MAX_ITERATIONS = 5000
 // to be high enough to never bite in practice while still bounding a
 // pathological RRULE with a tiny interval and a very old DTSTART.
 const MAX_SKIP_ITERATIONS = 500_000
+
+/**
+ * Removes RDATE;VALUE=PERIOD properties and returns their periods: ical.js's
+ * iterator throws on them, and each has its own end, so they're added to the
+ * expansion separately.
+ */
+function takePeriods(master: ICAL.Component): Period[] {
+  const periods: Period[] = []
+  for (const prop of master.getAllProperties('rdate')) {
+    if (prop.type !== 'period') continue
+    periods.push(...periodsOf(prop))
+    master.removeProperty(prop)
+  }
+  return periods
+}
 
 /**
  * Expands a (possibly recurring) ICS object into the occurrences that
@@ -41,17 +57,46 @@ export function expandCalendarObject(
   const master = vevents.find((v) => !v.hasProperty('recurrence-id'))
   if (!master) return [] // Malformed: only override components present, no master.
 
+  const periods = takePeriods(master)
   const masterEvent = new ICAL.Event(master, { strictExceptions: false })
 
   const rangeStart = ICAL.Time.fromJSDate(new Date(range.start), true)
   const rangeEnd = ICAL.Time.fromJSDate(new Date(range.end), true)
 
+  const masterRruleProp = master.getFirstPropertyValue('rrule') as { toString(): string } | null
+  const masterRrule = masterRruleProp ? masterRruleProp.toString() : null
+
+  const excluded = master.getAllProperties('exdate').flatMap((p) => p.getValues() as ICAL.Time[])
+  const expandPeriods = (list: Period[]): CalendarObject[] =>
+    list
+      .filter(({ start }) => !excluded.some((x) => x.compare(start) === 0))
+      .map(({ start, end }) => {
+        const override = vevents.find(
+          (v) => (v.getFirstPropertyValue('recurrence-id') as ICAL.Time | null)?.compare(start) === 0,
+        )
+        const item = override ? new ICAL.Event(override) : null
+        return { start: item?.startDate ?? start, end: item?.endDate ?? end, item: item ?? masterEvent, id: start }
+      })
+      .filter(({ start, end }) => end.compare(rangeStart) >= 0 && start.compare(rangeEnd) <= 0)
+      .map(({ start, end, item, id }) =>
+        buildCalendarObject(item, {
+          calendarId,
+          etag,
+          href,
+          start,
+          end,
+          recurrenceId: icalTimeToString(id),
+          isRecurring: true,
+          rrule: masterRrule,
+        }),
+      )
+
   if (!masterEvent.isRecurring()) {
-    // Non-recurring objects still need range filtering: the SQLite cache
-    // (SqliteCalendarStore.getEvents) calls this for every cached object
-    // regardless of the requested range, relying on this function to do
-    // the filtering -- without this check, every cached non-recurring
-    // event would show up on every date range navigated to.
+    // With periods, DTSTART is one occurrence among several, overridable and
+    // excludable like the rest.
+    if (periods.length > 0) {
+      return expandPeriods([{ start: masterEvent.startDate, end: masterEvent.endDate }, ...periods])
+    }
     if (masterEvent.endDate.compare(rangeStart) < 0 || masterEvent.startDate.compare(rangeEnd) > 0) {
       return []
     }
@@ -66,14 +111,6 @@ export function expandCalendarObject(
       }),
     ]
   }
-
-  for (const override of vevents) {
-    if (override === master) continue
-    masterEvent.relateException(override)
-  }
-
-  const masterRruleProp = master.getFirstPropertyValue('rrule') as { toString(): string } | null
-  const masterRrule = masterRruleProp ? masterRruleProp.toString() : null
 
   const results: CalendarObject[] = []
   const iterator = masterEvent.iterator()
@@ -116,5 +153,5 @@ export function expandCalendarObject(
     )
   }
 
-  return results
+  return [...results, ...expandPeriods(periods)]
 }

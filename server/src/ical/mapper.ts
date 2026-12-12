@@ -1,26 +1,30 @@
 import type { AlarmFields, CalendarObject, EventFields } from '@yourdav/shared'
 import ICAL from 'ical.js'
 import { ensureTimezoneRegistered, registerEmbeddedTimezones } from './timezones.js'
+import { addTime, cloneComponent } from './values.js'
 
 /**
- * Reads VALARM subcomponents back into AlarmFields. Only DISPLAY alarms
- * with a relative, before-start TRIGGER (a negative ICAL.Duration) are
- * recognized -- an absolute-datetime TRIGGER (getFirstPropertyValue
- * returns an ICAL.Time instead of a Duration in that case, confirmed by
- * spike-testing) or a positive (after-start) duration falls outside v1's
- * scope and is silently dropped, same "unsupported, not modeled" posture
- * EventEditDialog.vue already takes for exotic RRULEs it can't parse.
+ * The alarms the editor can express: a DISPLAY alarm, once, a whole number of
+ * minutes before the start. Returns null for anything else (other actions,
+ * absolute or end-relative triggers, repeats); those aren't shown, and are
+ * left as they are when the event is saved.
  */
+function alarmMinutes(valarm: ICAL.Component): number | null {
+  if (valarm.getFirstPropertyValue('action') !== 'DISPLAY' || valarm.hasProperty('repeat')) return null
+  const prop = valarm.getFirstProperty('trigger')
+  const trigger = prop?.getFirstValue()
+  if (!(trigger instanceof ICAL.Duration) || prop!.getParameter('related') === 'END') return null
+  const seconds = trigger.toSeconds()
+  if (seconds > 0 || seconds % 60 !== 0) return null
+  return Math.abs(seconds) / 60
+}
+
 function parseAlarms(vevent: ICAL.Component): AlarmFields[] {
-  const alarms: AlarmFields[] = []
-  for (const valarm of vevent.getAllSubcomponents('valarm')) {
-    if (valarm.getFirstPropertyValue('action') !== 'DISPLAY') continue
-    const trigger = valarm.getFirstPropertyValue('trigger') as ICAL.Duration | null
-    if (!trigger || typeof trigger !== 'object' || !('isNegative' in trigger) || !trigger.isNegative) continue
-    const minutesBefore = trigger.weeks * 7 * 24 * 60 + trigger.days * 24 * 60 + trigger.hours * 60 + trigger.minutes
-    alarms.push({ minutesBefore })
-  }
-  return alarms
+  return vevent
+    .getAllSubcomponents('valarm')
+    .map(alarmMinutes)
+    .filter((minutes) => minutes !== null)
+    .map((minutesBefore) => ({ minutesBefore }))
 }
 
 /**
@@ -42,7 +46,7 @@ function parseRdates(vevent: ICAL.Component): string[] {
   // (RDATE;VALUE=DATE:20260201,20260301,20260401) -- getFirstValue() would
   // keep only the first and silently drop the rest on the next save.
   // Skip any non-DATE/DATE-TIME value (e.g. RDATE;VALUE=PERIOD): unsupported
-  // elsewhere in the mapper, and icalTimeToString would throw on it.
+  // the editor has no way to show one, and they're kept as they are on save.
   return vevent
     .getAllProperties('rdate')
     .flatMap((p) => p.getValues())
@@ -120,18 +124,47 @@ export function icsToCalendarObject(ics: string, calendarId: string, href: strin
   })
 }
 
-export function buildVeventComponent(uid: string, fields: EventFields): ICAL.Component {
-  const vevent = new ICAL.Component('vevent')
-  const event = new ICAL.Event(vevent)
+/** Sets a text property, leaving an unchanged one (and its ALTREP, LANGUAGE, ...) alone. */
+function setText(vevent: ICAL.Component, name: string, value: string | null): void {
+  if ((vevent.getFirstPropertyValue(name) ?? '') === (value ?? '')) return
+  vevent.removeAllProperties(name)
+  // The HTML rendering some clients add would otherwise keep the old text.
+  if (name === 'description') vevent.removeAllProperties('x-alt-desc')
+  if (value) vevent.updatePropertyWithValue(name, value)
+}
 
-  event.uid = uid
-  // Trim the title: mobile keyboards often append a space after an accepted
-  // suggestion, and a trailing space in the SUMMARY line is flagged as a
-  // non-standard value by some CalDAV consumers (e.g. Home Assistant's caldav
-  // integration). Every write path (create, edit scopes) goes through here.
-  event.summary = fields.summary.trim()
-  if (fields.description) event.description = fields.description
-  if (fields.location) event.location = fields.location
+/** Whether a stored time already says what the submitted one does. */
+function sameTime(time: ICAL.Time, iso: string, allDay: boolean, timezone: string | null): boolean {
+  if (time.isDate !== allDay) return false
+  if (allDay) return time.toString() === iso.slice(0, 10)
+  const instant = new Date(iso)
+  if (time.zone.tzid !== 'floating') {
+    return time.zone.tzid === (timezone ?? 'UTC') && time.toJSDate().getTime() === instant.getTime()
+  }
+  // Floating: the same wall-clock reading in the editor's zone.
+  const zone = (timezone && ICAL.TimezoneService.get(timezone)) || ICAL.Timezone.utcTimezone
+  return ICAL.Time.fromJSDate(instant, true).convertToZone(zone).toString().replace(/Z$/, '') === time.toString()
+}
+
+function setTimes(vevent: ICAL.Component, fields: EventFields): void {
+  const event = new ICAL.Event(vevent)
+  // A DTEND in another zone than DTSTART (a flight, say) stays in that zone.
+  let endZone: ICAL.Timezone | null = null
+  if (vevent.hasProperty('dtstart')) {
+    const { startDate, endDate } = event
+    if (!endDate.isDate && endDate.zone.tzid !== startDate.zone.tzid && endDate.zone.tzid !== 'floating') {
+      endZone = endDate.zone
+    }
+    // Unchanged times are left as written: floating stays floating, DURATION stays DURATION.
+    if (
+      sameTime(startDate, fields.start, fields.allDay, fields.timezone) &&
+      sameTime(endDate, fields.end, fields.allDay, endZone?.tzid ?? fields.timezone)
+    ) {
+      return
+    }
+  }
+  // DTEND and DURATION must not both be present.
+  for (const name of ['dtstart', 'dtend', 'duration']) vevent.removeAllProperties(name)
 
   if (fields.allDay) {
     // fromJSDate + isDate=true does NOT produce a proper all-day value: it
@@ -142,37 +175,80 @@ export function buildVeventComponent(uid: string, fields: EventFields): ICAL.Com
     // (always YYYY-MM-DD...), so the date is just the first 10 characters.
     event.startDate = ICAL.Time.fromDateString(fields.start.slice(0, 10))
     event.endDate = ICAL.Time.fromDateString(fields.end.slice(0, 10))
+    return
+  }
+  const zone = fields.timezone ? ICAL.TimezoneService.get(fields.timezone) : null
+  let start = ICAL.Time.fromJSDate(new Date(fields.start), true)
+  let end = ICAL.Time.fromJSDate(new Date(fields.end), true)
+  if (zone) {
+    // Reassigning .zone directly does NOT convert the stored wall-clock
+    // time -- it just relabels it, so a UTC time would get serialized as
+    // if it were already local. convertToZone does the actual conversion.
+    start = start.convertToZone(zone)
+    end = end.convertToZone(zone)
+  }
+  if (endZone) end = end.convertToZone(endZone)
+  event.startDate = start
+  event.endDate = end
+}
+
+/** RFC 5545 requires UNTIL to be a date, a UTC or a floating time to match DTSTART. */
+function matchUntil(recur: ICAL.Recur, dtstart: ICAL.Time): ICAL.Recur {
+  let until = recur.until
+  if (!until) return recur
+  if (dtstart.isDate) {
+    if (until.isDate) return recur
+    until = ICAL.Time.fromData({ year: until.year, month: until.month, day: until.day, isDate: true })
   } else {
-    ensureTimezoneRegistered(fields.timezone)
-    const zone = fields.timezone ? ICAL.TimezoneService.get(fields.timezone) : null
-    event.startDate = ICAL.Time.fromJSDate(new Date(fields.start), true)
-    event.endDate = ICAL.Time.fromJSDate(new Date(fields.end), true)
-    if (zone) {
-      // Reassigning .zone directly does NOT convert the stored wall-clock
-      // time -- it just relabels it, so a UTC time would get serialized as
-      // if it were already local. convertToZone does the actual conversion.
-      event.startDate = event.startDate.convertToZone(zone)
-      event.endDate = event.endDate.convertToZone(zone)
+    if (until.isDate) {
+      const { year, month, day } = until
+      until = ICAL.Time.fromData({ year, month, day, hour: 23, minute: 59, second: 59, isDate: false })
+      until.zone = dtstart.zone
+    }
+    if (dtstart.zone.tzid === 'floating') {
+      until = until.clone()
+      until.zone = ICAL.Timezone.localTimezone
+    } else {
+      until = until.convertToZone(ICAL.Timezone.utcTimezone)
     }
   }
+  const fixed = recur.clone()
+  fixed.until = until
+  return fixed
+}
 
-  vevent.updatePropertyWithValue('dtstamp', ICAL.Time.now())
-  if (fields.rrule) {
-    vevent.updatePropertyWithValue('rrule', ICAL.Recur.fromString(fields.rrule))
-  }
-  if (fields.color) {
-    // RFC 7986 COLOR -- a plain text value, unlike rrule, so no typed-value
-    // wrapper is needed before updatePropertyWithValue.
-    vevent.updatePropertyWithValue('color', fields.color)
+function setRrule(vevent: ICAL.Component, rrule: string | null): void {
+  const current = vevent.getFirstPropertyValue('rrule') as ICAL.Recur | null
+  const wanted = rrule ? (current?.toString() === rrule ? current : ICAL.Recur.fromString(rrule)) : null
+  const matched = wanted && matchUntil(wanted, new ICAL.Event(vevent).startDate)
+  if (matched === current) return
+  vevent.removeAllProperties('rrule')
+  if (matched) vevent.updatePropertyWithValue('rrule', matched)
+}
+
+function setRdates(vevent: ICAL.Component, fields: EventFields): void {
+  const key = (iso: string): string => (iso.length === 10 ? iso : String(new Date(iso).getTime()))
+  const current = vevent
+    .getAllProperties('rdate')
+    .flatMap((p) => p.getValues())
+    .filter((v): v is ICAL.Time => v instanceof ICAL.Time)
+  const same = (time: ICAL.Time, iso: string): boolean =>
+    !time.isDate && time.zone.tzid === 'floating'
+      ? sameTime(time, iso, false, fields.timezone)
+      : key(icalTimeToString(time)) === key(iso)
+  if (current.length === fields.rdate.length && current.every((t) => fields.rdate.some((iso) => same(t, iso)))) return
+  // PERIOD values aren't in `fields`, so they aren't the editor's to remove.
+  for (const prop of vevent.getAllProperties('rdate')) {
+    if (prop.type !== 'period') vevent.removeProperty(prop)
   }
 
   const dateOnly = /^\d{4}-\d{2}-\d{2}$/
   for (const iso of fields.rdate) {
     // Same value-type handling as dtstart/dtend above: a real DATE-typed
     // value for all-day events (no JS-Date/timezone round trip), a proper
-    // zone-converted DATE-TIME otherwise -- addPropertyWithValue with an
-    // ICAL.Time, never a raw string (RDATE has no RRULE-style
-    // Recur.fromString requirement, but there's no reason to risk it).
+    // zone-converted DATE-TIME otherwise -- never a raw string (RDATE has no
+    // RRULE-style Recur.fromString requirement, but there's no reason to risk
+    // it).
     let rdateTime: ICAL.Time
     if (fields.allDay) {
       rdateTime = ICAL.Time.fromDateString(iso.slice(0, 10))
@@ -197,30 +273,64 @@ export function buildVeventComponent(uid: string, fields: EventFields): ICAL.Com
         if (zone) rdateTime = rdateTime.convertToZone(zone)
       }
     }
-    // addPropertyWithValue doesn't derive TZID from the value's zone (only
-    // the event.startDate/endDate setters do), so without this a zoned RDATE
-    // is written as a floating local time -- other clients then place it in
-    // their own zone, and it reads back here as `floating`.
-    const rdate = new ICAL.Property('rdate')
-    rdate.setValue(rdateTime)
-    if (!rdateTime.isDate && rdateTime.zone && rdateTime.zone.tzid !== 'UTC' && rdateTime.zone.tzid !== 'floating') {
-      rdate.setParameter('tzid', rdateTime.zone.tzid)
-    }
-    vevent.addProperty(rdate)
+    addTime(vevent, 'rdate', rdateTime)
   }
+}
 
-  for (const alarm of fields.alarms) {
+/** Replaces the alarms the editor shows with the submitted ones; others are kept. */
+function setAlarms(vevent: ICAL.Component, fields: EventFields): void {
+  const wanted = fields.alarms.map((a) => a.minutesBefore)
+  for (const valarm of vevent.getAllSubcomponents('valarm')) {
+    const minutes = alarmMinutes(valarm)
+    if (minutes === null) continue
+    const index = wanted.indexOf(minutes)
+    if (index >= 0) wanted.splice(index, 1)
+    else vevent.removeSubcomponent(valarm)
+  }
+  for (const minutesBefore of wanted) {
     const valarm = new ICAL.Component('valarm')
     valarm.updatePropertyWithValue('action', 'DISPLAY')
     // A raw duration string round-trips cleanly here (spike-tested) --
     // unlike RRULE's `Recur.fromString` requirement, TRIGGER's DURATION
     // value type serializes a plain string as-is.
-    valarm.updatePropertyWithValue('trigger', `-PT${alarm.minutesBefore}M`)
+    valarm.updatePropertyWithValue('trigger', `-PT${minutesBefore}M`)
     // RFC 5545 requires DESCRIPTION on a DISPLAY alarm.
     valarm.updatePropertyWithValue('description', fields.summary || 'Reminder')
     vevent.addSubcomponent(valarm)
   }
+}
 
+/**
+ * Builds a VEVENT from the editor's fields. `base` is the VEVENT being edited:
+ * everything on it that the editor doesn't manage (attendees, status,
+ * categories, X- properties, unfamiliar alarms, ...) is carried over, which
+ * is what RFC 5545 expects of an application rewriting someone else's data.
+ */
+export function buildVeventComponent(uid: string, fields: EventFields, base?: ICAL.Component): ICAL.Component {
+  const vevent = base ? cloneComponent(base) : new ICAL.Component('vevent')
+  if (!fields.allDay) ensureTimezoneRegistered(fields.timezone)
+
+  vevent.updatePropertyWithValue('uid', uid)
+  // Trim the title: mobile keyboards often append a space after an accepted
+  // suggestion, and a trailing space in the SUMMARY line is flagged as a
+  // non-standard value by some CalDAV consumers (e.g. Home Assistant's caldav
+  // integration). Every write path (create, edit scopes) goes through here.
+  setText(vevent, 'summary', fields.summary.trim())
+  setText(vevent, 'description', fields.description)
+  setText(vevent, 'location', fields.location)
+  setTimes(vevent, fields)
+
+  // DTSTAMP and LAST-MODIFIED must be UTC.
+  const now = ICAL.Time.fromJSDate(new Date(), true)
+  vevent.updatePropertyWithValue('dtstamp', now)
+  if (base) vevent.updatePropertyWithValue('last-modified', now)
+
+  setRrule(vevent, fields.rrule)
+  // RFC 7986 COLOR -- a plain text value, unlike rrule, so no typed-value
+  // wrapper is needed before updatePropertyWithValue.
+  setText(vevent, 'color', fields.color)
+  setRdates(vevent, fields)
+  setAlarms(vevent, fields)
   return vevent
 }
 

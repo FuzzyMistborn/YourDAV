@@ -50,10 +50,12 @@ hand.
     keeps them in browser `localStorage` only (per-browser, not synced).
   - *Notifications* report `'unsupported'` in browsers without the
     Notification API.
-  - *Mapper drops*: `RDATE;VALUE=PERIOD` is skipped, and alarm types other
-    than relative `DISPLAY` triggers are silently dropped (`mapper.ts`).
-  - *"This and future"* likely drops `EXDATE`s from the new series, bringing
-    deleted occurrences back. Reasoned from the code, not reproduced.
+  - *Not shown in the editor*: `RDATE;VALUE=PERIOD` (shown on the calendar,
+    not editable) and alarms other than a one-off `DISPLAY` alarm before the
+    start. Both are kept on save.
+  - *RFC 5545 scope*: covers `VEVENT` only (no `VTODO`/`VJOURNAL`/
+    `VFREEBUSY` UI) and no scheduling (RFC 5546/6638): `ORGANIZER`/`ATTENDEE`
+    are kept and `SEQUENCE` bumped on reschedule, but no invites are sent.
   - Recurring drag/resize (`shift`, scope dialog) is API-verified on Radicale
     and Baikal but not yet driven in a browser.
 - **Calendar UI browser coverage** — dark mode on every calendar view and the
@@ -255,6 +257,14 @@ persisting. Config lands in `.dev-baikal/baikal/config/baikal.yaml`, db in
 `/admin/?/users/new/1/` (same CSRF pattern). `baikal.yaml`'s `sqlite_file` is
 an absolute path and goes stale if the checkout directory is renamed (Baikal
 then answers "DB folder not writable").
+
+## Editing rule: never rebuild a VEVENT from the form
+
+`buildVeventComponent(uid, fields, base)` must be given the VEVENT being edited
+so unmanaged properties and sub-components survive, and leaves unchanged
+values as written. `RECURRENCE-ID`/`EXDATE` come from `occurrenceTime`
+(same type and zone as `DTSTART`), and dates are added with `addTime`, since
+ical.js doesn't write `TZID` itself (`ical/values.ts`).
 
 ## API notes: tsdav / ical.js (non-obvious, from `dist/*.d.ts`)
 

@@ -431,6 +431,11 @@ export async function calendarRoutes(app: FastifyInstance): Promise<void> {
           const raw = await loadOwnedRawObject(dav, calendar, href, uid, reply)
           if (!raw) return
 
+          if (scope === 'thisAndFuture' && editScope.coversWholeSeries(raw.ics, recurrenceId)) {
+            const newIcs = editScope.applyAll(raw.ics, fields, undefined, recurrenceId)
+            return reply.send(await store.updateObject(dav, { calendarId, uid, href, etag }, newIcs))
+          }
+
           if (scope === 'this') {
             const newIcs = editScope.applyThisOccurrence(raw.ics, recurrenceId, fields)
             const updated = await store.updateObject(dav, { calendarId, uid, href, etag }, newIcs)
@@ -452,7 +457,7 @@ export async function calendarRoutes(app: FastifyInstance): Promise<void> {
         // scope === 'all'
         const raw = await loadOwnedRawObject(dav, calendar, href, uid, reply)
         if (!raw) return
-        const newIcs = editScope.applyAll(raw.ics, fields, shiftFromBody(req.body.shift))
+        const newIcs = editScope.applyAll(raw.ics, fields, shiftFromBody(req.body.shift), recurrenceId)
 
         const targetCalendarId = req.body.calendarId
         if (targetCalendarId && targetCalendarId !== calendarId) {
@@ -532,6 +537,10 @@ export async function calendarRoutes(app: FastifyInstance): Promise<void> {
 
         const raw = await loadOwnedRawObject(dav, calendar, href, uid, reply)
         if (!raw) return
+        if (scope === 'thisAndFuture' && editScope.coversWholeSeries(raw.ics, recurrenceId)) {
+          await store.deleteObject(dav, { calendarId, uid, href, etag })
+          return reply.code(204).send()
+        }
         const newIcs =
           scope === 'this'
             ? editScope.deleteThisOccurrence(raw.ics, recurrenceId)

@@ -768,7 +768,7 @@ async function onEventDrop(arg: EventDropInfo): Promise<void> {
       etag: event.etag,
       fields: toFields(event, start, end),
       scope: 'all',
-      recurrenceId: null,
+      recurrenceId: event.recurrenceId,
     })
     offerEditUndo(event, event.calendarId, 'moved')
   } catch (err) {
@@ -808,7 +808,7 @@ async function onEventResize(arg: EventResizeDoneInfo): Promise<void> {
       etag: event.etag,
       fields: toFields(event, start, end),
       scope: 'all',
-      recurrenceId: null,
+      recurrenceId: event.recurrenceId,
     })
     offerEditUndo(event, event.calendarId, 'resized')
   } catch (err) {

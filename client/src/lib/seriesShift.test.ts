@@ -4,7 +4,7 @@ import { seriesShift } from './seriesShift.js'
 
 const NY = 'America/New_York'
 // The third occurrence of a weekly 9:00 New York series.
-const event = { start: '2026-03-16T13:00:00.000Z', allDay: false, timezone: NY }
+const event = { start: '2026-03-16T13:00:00.000Z', allDay: false, timezone: NY, isRecurring: true, rrule: 'FREQ=WEEKLY', rdate: [] }
 const fields = (over: Partial<EventFields> = {}): EventFields => ({
   summary: 'Standup',
   description: null,
@@ -45,7 +45,7 @@ describe('seriesShift', () => {
   })
 
   it('moves by days only for all-day events and all-day toggles', () => {
-    const allDay = { start: '2026-03-16T00:00:00.000Z', allDay: true, timezone: null }
+    const allDay = { ...event, start: '2026-03-16T00:00:00.000Z', allDay: true, timezone: null }
     const next = fields({ allDay: true, timezone: null, start: '2026-03-18T00:00:00.000+01:00' })
     expect(seriesShift(allDay, next)).toEqual({ days: 2, milliseconds: 0 })
     expect(seriesShift(event, next)).toEqual({ days: 2, milliseconds: 0 })
@@ -53,5 +53,9 @@ describe('seriesShift', () => {
 
   it('is omitted when the event stops repeating', () => {
     expect(seriesShift(event, fields({ rrule: null }))).toBeUndefined()
+  })
+
+  it('still shifts a series repeated only by RDATE periods, which the fields leave out', () => {
+    expect(seriesShift({ ...event, rrule: null }, fields({ rrule: null }))).toEqual({ days: 0, milliseconds: 0 })
   })
 })
