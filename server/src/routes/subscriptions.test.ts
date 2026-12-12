@@ -135,15 +135,39 @@ describe('GET /api/subscriptions/events', () => {
     expect(fetchSubscriptionEvents).not.toHaveBeenCalled()
   })
 
-  it('429s when one account has too many uncached fetches in flight', async () => {
+  const feed = (name: string) =>
+    `/api/subscriptions/events?url=https%3A%2F%2Fexample.com%2F${name}.ics&start=2026-01-01T00:00:00.000Z&end=2026-02-01T00:00:00.000Z`
+
+  it('queues fetches over the per-account cap instead of refusing them', async () => {
+    const release: (() => void)[] = []
+    fetchSubscriptionEvents.mockImplementation(() => new Promise((resolve) => release.push(() => resolve([]))))
+    const app = await buildApp()
+    const responses = Array.from({ length: 6 }, (_, i) => app.inject({ method: 'GET', url: feed(`${i}`) }).then((r) => r.statusCode))
+
+    await vi.waitFor(() => expect(release).toHaveLength(4))
+    await new Promise((r) => setTimeout(r, 20))
+    expect(fetchSubscriptionEvents).toHaveBeenCalledTimes(4)
+
+    release.slice(0, 4).forEach((done) => done())
+    await vi.waitFor(() => expect(release).toHaveLength(6))
+    release.slice(4).forEach((done) => done())
+    expect(await Promise.all(responses)).toEqual([200, 200, 200, 200, 200, 200])
+  })
+
+  it('gives a failed fetch\'s slot to the next in line', async () => {
+    fetchSubscriptionEvents.mockRejectedValue(new Error('boom'))
+    const app = await buildApp()
+    const statuses = await Promise.all(Array.from({ length: 6 }, async (_, i) => (await app.inject({ method: 'GET', url: feed(`${i}`) })).statusCode))
+    expect(statuses).toEqual([502, 502, 502, 502, 502, 502])
+    expect(fetchSubscriptionEvents).toHaveBeenCalledTimes(6)
+  })
+
+  it('429s once an account\'s fetch queue is full', async () => {
     fetchSubscriptionEvents.mockReturnValue(new Promise(() => {}))
     const app = await buildApp()
-    const base = 'start=2026-01-01T00:00:00.000Z&end=2026-02-01T00:00:00.000Z'
-    for (let i = 0; i < 4; i++) {
-      void app.inject({ method: 'GET', url: `/api/subscriptions/events?url=https%3A%2F%2Fexample.com%2F${i}.ics&${base}` })
-    }
-    await new Promise((r) => setTimeout(r, 50))
-    const res = await app.inject({ method: 'GET', url: `/api/subscriptions/events?url=https%3A%2F%2Fexample.com%2Fx.ics&${base}` })
+    for (let i = 0; i < 204; i++) void app.inject({ method: 'GET', url: feed(`${i}`) }).then(() => {})
+    await new Promise((r) => setTimeout(r, 200))
+    const res = await app.inject({ method: 'GET', url: feed('x') })
     expect(res.statusCode).toBe(429)
   })
 })
