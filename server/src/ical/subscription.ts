@@ -74,9 +74,13 @@ export async function fetchSubscriptionEvents(url: string, range: TimeRange): Pr
   const vevents = comp.getAllSubcomponents('vevent').slice(0, MAX_SUBSCRIPTION_EVENTS)
 
   const groups = new Map<string, ICAL.Component[]>()
-  for (const vevent of vevents) {
-    const uid = vevent.getFirstPropertyValue('uid') as string | null
-    if (!uid) continue
+  for (const [index, vevent] of vevents.entries()) {
+    let uid = vevent.getFirstPropertyValue('uid') as string | null
+    if (!uid) {
+      // Required, but not a reason to hide the event.
+      uid = `no-uid-${index}`
+      vevent.updatePropertyWithValue('uid', uid)
+    }
     const group = groups.get(uid) ?? []
     group.push(vevent)
     groups.set(uid, group)

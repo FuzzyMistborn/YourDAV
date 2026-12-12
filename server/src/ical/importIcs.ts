@@ -1,6 +1,8 @@
 import ICAL from 'ical.js'
 import { config } from '../config.js'
 import { parseExternalIcs } from './parseExternalIcs.js'
+import { registerEmbeddedTimezones } from './timezones.js'
+import { cloneComponent } from './values.js'
 
 // The cap on events a single import can create lives in
 // config.maxImportEvents (MAX_IMPORT_EVENTS) -- each accepted group becomes
@@ -25,11 +27,6 @@ function referencedTzids(vevent: ICAL.Component): Set<string> {
   return tzids
 }
 
-/** Deep-clones a component independently of its original parent/siblings (jCal round-trip). */
-function cloneComponent(c: ICAL.Component): ICAL.Component {
-  return new ICAL.Component(JSON.parse(JSON.stringify(c.toJSON())))
-}
-
 export function splitImportIcs(icsText: string, limit = config.maxImportEvents): string[] {
   return splitImportIcsCapped(icsText, limit).groups
 }
@@ -43,6 +40,7 @@ export function splitImportIcsCapped(
   const comp = new ICAL.Component(jcal)
   const vevents = comp.getAllSubcomponents('vevent')
   if (vevents.length === 0) return { groups: [], skipped: 0 }
+  registerEmbeddedTimezones(comp)
 
   // Imported VEVENTs keep referencing their original TZIDs (e.g.
   // DTSTART;TZID=America/New_York:...), but each import group becomes its
@@ -58,8 +56,8 @@ export function splitImportIcsCapped(
 
   const groups = new Map<string, ICAL.Component[]>()
   for (const vevent of vevents) {
-    const uid = vevent.getFirstPropertyValue('uid') as string | null
-    if (!uid) continue
+    // UID is required, but an event without one is still an event.
+    const uid = (vevent.getFirstPropertyValue('uid') as string | null) ?? crypto.randomUUID()
     const group = groups.get(uid) ?? []
     group.push(vevent)
     groups.set(uid, group)
@@ -83,8 +81,11 @@ export function splitImportIcsCapped(
 
     for (const vevent of components) {
       vevent.updatePropertyWithValue('uid', newUid)
+      if (!vevent.hasProperty('dtstamp')) vevent.updatePropertyWithValue('dtstamp', ICAL.Time.fromJSDate(new Date(), true))
       newCal.addSubcomponent(vevent)
     }
+    // Adds the VTIMEZONE for any referenced zone the file didn't define.
+    ICAL.helpers.updateTimezones(newCal)
     results.push(newCal.toString())
   }
   return { groups: results, skipped: Math.max(0, groups.size - limit) }

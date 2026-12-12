@@ -30,12 +30,22 @@ export function ensureTimezoneRegistered(tzid: string | null): void {
  * embedded VTIMEZONE (whether written by us or by another CalDAV client)
  * resolve against whatever happens to already be globally registered,
  * which may be nothing.
+ *
+ * Also registers zones that are referenced by IANA name but not embedded
+ * (RFC 5545 requires the VTIMEZONE, not every publisher includes it), which
+ * ical.js would otherwise read as floating.
  */
 export function registerEmbeddedTimezones(comp: ICAL.Component): void {
   for (const vtimezone of comp.getAllSubcomponents('vtimezone')) {
     const tzid = vtimezone.getFirstPropertyValue('tzid') as string | null
     if (tzid && !ICAL.TimezoneService.has(tzid)) {
       ICAL.TimezoneService.register(vtimezone)
+    }
+  }
+  for (const vevent of comp.getAllSubcomponents('vevent')) {
+    for (const prop of vevent.getAllProperties()) {
+      const tzid = prop.getParameter('tzid')
+      if (typeof tzid === 'string') ensureTimezoneRegistered(tzid)
     }
   }
 }
