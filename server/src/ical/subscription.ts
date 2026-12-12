@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import ICAL from 'ical.js'
 import { safeFetchExternal } from '../dav/ssrf.js'
 import { fetchHolidayEvents, isHolidayUrl } from './holidays.js'
+import { parseExternalIcs } from './parseExternalIcs.js'
 import { expandCalendarObject } from './recurrence.js'
 import { registerEmbeddedTimezones } from './timezones.js'
 
@@ -60,7 +61,7 @@ export async function fetchSubscriptionEvents(url: string, range: TimeRange): Pr
   const { text } = await safeFetchExternal(normalized, { headers: { Accept: 'text/calendar' } })
   const calendarId = subscriptionCalendarId(url)
 
-  const comp = new ICAL.Component(ICAL.parse(text))
+  const comp = new ICAL.Component(parseExternalIcs(text))
   // The per-UID VCALENDARs built below carry the VEVENTs but not the feed's
   // VTIMEZONE components, so any TZID they reference (DTSTART;TZID=...)
   // would otherwise be unresolvable -- registering them globally here,

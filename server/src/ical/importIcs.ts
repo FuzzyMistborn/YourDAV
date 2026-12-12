@@ -1,5 +1,6 @@
 import ICAL from 'ical.js'
 import { config } from '../config.js'
+import { parseExternalIcs } from './parseExternalIcs.js'
 
 // The cap on events a single import can create lives in
 // config.maxImportEvents (MAX_IMPORT_EVENTS) -- each accepted group becomes
@@ -38,7 +39,7 @@ export function splitImportIcsCapped(
   icsText: string,
   limit = config.maxImportEvents,
 ): { groups: string[]; skipped: number } {
-  const jcal = ICAL.parse(icsText)
+  const jcal = parseExternalIcs(icsText)
   const comp = new ICAL.Component(jcal)
   const vevents = comp.getAllSubcomponents('vevent')
   if (vevents.length === 0) return { groups: [], skipped: 0 }

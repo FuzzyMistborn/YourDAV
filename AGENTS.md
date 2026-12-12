@@ -438,6 +438,11 @@ the March DST transition, and (on Baikal) so do `America/Phoenix`,
 server. Events stored with a floating RDATE (an old bug) stay floating until
 next saved.
 
+**Floating times** (no `TZID`, no `Z`) leave the server as offsetless strings
+(`icalTimeToString`) with `timezone: 'floating'`; `client/src/lib/floatingTime.ts`
+places them in the browser's zone as they arrive in `api.ts`, so saving one
+pins it to that zone. Server-side range filtering still compares them as UTC.
+
 ## Recurrence: known simplifications
 
 - **Editing "all" / "this and future" drops overrides only when the edit
@@ -498,6 +503,9 @@ next saved.
   its RECURRENCE-ID overrides), POST each in turn with progress, and report a
   combined total. Caveat: imports assign fresh UIDs, so retrying a failed or
   partly-applied chunk duplicates events; track completed chunks to avoid it.
+- **External ICS** (import and subscriptions) is parsed with
+  `parseExternalIcs`, which adds the missing `VALUE=DATE` to bare `YYYYMMDD`
+  values that ical.js would otherwise mangle.
 - **Subscriptions** — `GET /api/subscriptions/events?url=&start=&end=`
   (`server/src/ical/subscription.ts`). Fetches an external
   http(s)/webcal URL server-side, parses like import, returns
