@@ -269,3 +269,18 @@ describe('"All events" and splits on less usual series', () => {
     expect(expand(groups[0]!).map((e) => e.start.slice(11, 13))).toEqual(['09', '12', '09'])
   })
 })
+
+describe('"This and future" on a counted series', () => {
+  const series = calendar(vevent(...zoned, daily, 'SUMMARY:s'))
+  const third = '2026-12-03T14:00:00.000Z'
+  const split = (rrule: string) =>
+    expand(applyThisAndFuture(series, third, edit(series, { start: third, end: '2026-12-03T15:00:00.000Z', rrule })).newSeriesIcs)
+
+  it('carries over what is left when the editor sends the rule back unchanged', () => {
+    expect(split('FREQ=DAILY;COUNT=5')).toHaveLength(3)
+  })
+
+  it('takes a count the user changed', () => {
+    expect(split('FREQ=DAILY;COUNT=8')).toHaveLength(8)
+  })
+})

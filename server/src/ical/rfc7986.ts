@@ -2,21 +2,15 @@ import { cssColorHex, nearestCssColorName, normalizeHex, type Conference } from 
 import ICAL from 'ical.js'
 
 // ical.js doesn't know RFC 7986: without these, text escapes stay encoded and
-// a multi-value FEATURE is written back as one quoted string.
+// a multi-value FEATURE is written back as one quoted string. Only the TEXT
+// properties are registered. CONFERENCE, IMAGE and REFRESH-INTERVAL must be
+// written with their VALUE parameter, which ical.js omits for a default type.
 const design = ICAL.design.icalendar as unknown as {
   property: Record<string, { defaultType: string }>
   param: Record<string, { valueType?: string; multiValue?: string }>
 }
-for (const [name, defaultType] of [
-  ['name', 'text'],
-  ['color', 'text'],
-  ['conference', 'uri'],
-  ['image', 'uri'],
-  ['source', 'uri'],
-  ['refresh-interval', 'duration'],
-] as const) {
-  design.property[name] ??= { defaultType }
-}
+design.property.name ??= { defaultType: 'text' }
+design.property.color ??= { defaultType: 'text' }
 design.param.feature ??= { valueType: 'text', multiValue: ',' }
 
 // COLOR only takes a colour name, so an exact #rrggbb is kept beside it.

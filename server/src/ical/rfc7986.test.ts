@@ -66,7 +66,9 @@ describe('CONFERENCE', () => {
     const result = applyAll(ics, { ...fieldsFrom(ics, null), summary: 'renamed' }).replace(/\r\n /g, '')
     expect(result).toContain('FEATURE=AUDIO,VIDEO;')
     expect(result).toContain('https://meet.example/a?b=1,2\r\n')
-    expect(result).toContain('IMAGE;')
+    // RFC 7986 requires VALUE on both.
+    expect(result).toMatch(/CONFERENCE;[^\r]*VALUE=URI/)
+    expect(result).toMatch(/IMAGE;[^\r]*VALUE=URI/)
   })
 })
 
