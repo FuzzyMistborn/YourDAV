@@ -13,18 +13,37 @@ const CACHE_TTL_MS = 60_000
 const CACHE_MAX_ENTRIES = 100
 const cache = new Map<string, { expires: number; events: Promise<CalendarObject[]> }>()
 
-// Concurrent uncached fetches allowed per CalDAV account.
+// Concurrent uncached fetches allowed per CalDAV account. The client asks for
+// every enabled subscription at once, so the excess waits its turn; only a
+// queue far beyond what one account's list can produce is refused.
 const MAX_CONCURRENT_PER_USER = 4
-const inFlight = new Map<string, number>()
+const MAX_QUEUED_PER_USER = 200
+const fetchQueues = new Map<string, { active: number; waiting: (() => void)[] }>()
+
+/** Runs `task` once the account has a free fetch slot; null if its queue is full. */
+function withFetchSlot<T>(userKey: string, task: () => Promise<T>): Promise<T> | null {
+  const queue = fetchQueues.get(userKey) ?? { active: 0, waiting: [] }
+  fetchQueues.set(userKey, queue)
+  let slot = Promise.resolve()
+  if (queue.active < MAX_CONCURRENT_PER_USER) queue.active++
+  else if (queue.waiting.length < MAX_QUEUED_PER_USER) slot = new Promise((resolve) => queue.waiting.push(resolve))
+  else return null
+  return slot.then(task).finally(() => {
+    // Hand the slot straight to the next waiter, if there is one.
+    const next = queue.waiting.shift()
+    if (next) next()
+    else if (--queue.active === 0) fetchQueues.delete(userKey)
+  })
+}
 
 // Bounds the recurrence expansion a single request can demand; comfortably
 // above the widest view the client asks for (year view plus padding).
 const MAX_RANGE_MS = 800 * 24 * 60 * 60 * 1000
 
-/** Test hook: forget every cached feed and in-flight count. */
+/** Test hook: forget every cached feed and fetch queue. */
 export function clearSubscriptionCache(): void {
   cache.clear()
-  inFlight.clear()
+  fetchQueues.clear()
 }
 
 const MAX_SUBSCRIPTIONS = 100
@@ -150,24 +169,25 @@ export async function subscriptionRoutes(app: FastifyInstance): Promise<void> {
     }
     const cacheKey = JSON.stringify([url, start, end])
     let cached = cache.get(cacheKey)
-    const userKey = `${dav.baseUrl}\n${dav.username}`
-    const count = inFlight.get(userKey) ?? 0
     if (!cached) {
+      const fetchFeed = () => fetchSubscriptionEvents(url, { start, end })
       // Holiday calendars are generated locally (no network), so they neither
-      // count toward nor are refused by the per-account fetch cap.
-      const local = isHolidayUrl(url)
-      if (!local && count >= MAX_CONCURRENT_PER_USER) {
+      // count toward nor wait on the per-account fetch cap.
+      const events = isHolidayUrl(url) ? fetchFeed() : withFetchSlot(`${dav.baseUrl}\n${dav.username}`, fetchFeed)
+      if (!events) {
         return reply.code(429).send({ error: 'too_many_requests', message: 'Too many subscription requests in progress' })
       }
-      if (!local) inFlight.set(userKey, count + 1)
-      const events = fetchSubscriptionEvents(url, { start, end }).finally(() => {
-        if (local) return
-        const remaining = (inFlight.get(userKey) ?? 1) - 1
-        if (remaining > 0) inFlight.set(userKey, remaining)
-        else inFlight.delete(userKey)
-      })
-      cached = { expires: now + CACHE_TTL_MS, events }
-      cache.set(cacheKey, cached)
+      // The TTL starts when the fetch finishes, so time spent queued can't
+      // expire an entry that later requests should still be sharing.
+      const entry = { expires: Infinity, events }
+      cached = entry
+      cache.set(cacheKey, entry)
+      void events.then(
+        () => {
+          entry.expires = Date.now() + CACHE_TTL_MS
+        },
+        () => {},
+      )
       // Failures aren't worth caching.
       events.catch(() => {
         if (cache.get(cacheKey) === cached) cache.delete(cacheKey)
