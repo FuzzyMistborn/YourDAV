@@ -79,7 +79,13 @@ export function readFeedMetadata(vcalendar: ICAL.Component): FeedMetadata {
       : value
     return decoded.trim() || null
   }
-  const interval = vcalendar.getFirstPropertyValue('refresh-interval')
+  // Decoded on first read, and throws on a malformed value: not worth losing the feed over.
+  let interval: unknown = null
+  try {
+    interval = vcalendar.getFirstPropertyValue('refresh-interval')
+  } catch {
+    // Ignored.
+  }
   const seconds = interval instanceof ICAL.Duration ? interval.toSeconds() : 0
   return {
     name: (text('name') ?? text('x-wr-calname'))?.slice(0, 200) ?? null,

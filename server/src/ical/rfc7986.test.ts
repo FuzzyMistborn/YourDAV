@@ -85,6 +85,10 @@ describe('calendar properties', () => {
     })
   })
 
+  it.each(['REFRESH-INTERVAL:', 'REFRESH-INTERVAL;VALUE=DURATION:1 day'])('ignores a malformed %s', (line) => {
+    expect(feed('NAME:n', line)).toEqual({ name: 'n', color: null, refreshSeconds: null })
+  })
+
   it('names and colours an exported calendar', () => {
     const result = mergeIcsObjects([event()], { uid: 'abc', name: 'Work, home', color: '#3b82f6FF' })
     expect(result).toContain('NAME:Work\\, home')

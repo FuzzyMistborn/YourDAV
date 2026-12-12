@@ -26,9 +26,13 @@ const newName = ref('')
 const newUrl = ref('')
 const urlInput = ref<HTMLInputElement | null>(null)
 const submitting = ref(false)
+// Bumped to abandon an add that is still waiting on its feed.
+let addRequest = 0
 
 function toggleAdd(): void {
   adding.value = !adding.value
+  addRequest++
+  submitting.value = false
   // The bare `autofocus`/HTML default isn't honored on v-if re-insertion.
   if (adding.value) void nextTick(() => urlInput.value?.focus())
 }
@@ -42,10 +46,11 @@ async function submitAdd(): Promise<void> {
   const url = newUrl.value.trim()
   if (!url || submitting.value) return
   submitting.value = true
+  const request = ++addRequest
   // A feed that can't be read is still added; the list then shows why.
   const feed = await api.getSubscriptionMetadata(url).catch(() => null)
+  if (request !== addRequest) return // cancelled while loading
   submitting.value = false
-  if (!adding.value) return // cancelled while loading
   store.add(newName.value.trim() || feed?.name || feedHost(url), url, feed?.color ?? undefined)
   newName.value = ''
   newUrl.value = ''
@@ -202,7 +207,7 @@ function confirmRemove(): void {
       <input ref="urlInput" v-model="newUrl" type="url" :placeholder="$t('subscriptions.urlPlaceholder')" required />
       <input v-model="newName" type="text" :placeholder="$t('subscriptions.nameOptionalPlaceholder')" />
       <div class="subscription-list__form-actions">
-        <button type="button" class="btn btn-ghost" @click="adding = false">{{ $t('common.cancel') }}</button>
+        <button type="button" class="btn btn-ghost" @click="toggleAdd">{{ $t('common.cancel') }}</button>
         <button type="submit" class="btn btn-primary" :disabled="submitting">{{ $t('common.add') }}</button>
       </div>
     </form>
