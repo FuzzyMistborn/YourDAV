@@ -50,6 +50,12 @@ export const LANGUAGE_REGISTRY = {
     pluralRule: (choice) => (choice === 0 || choice === 1 ? 0 : 1),
     regional: { weekStart: 'monday', timeFormat: '24h', addressFormat: 'intl' },
   },
+  es: {
+    name: 'Español',
+    catalog: () => import('./locales/es.json'),
+    calendarLocale: () => import('@fullcalendar/vue3/locales/es'),
+    regional: { weekStart: 'monday', timeFormat: '24h', addressFormat: 'intl' },
+  },
 } as const satisfies Record<string, LanguageDefinition>
 
 export type Locale = keyof typeof LANGUAGE_REGISTRY
