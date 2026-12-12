@@ -6,7 +6,9 @@ import type { DavContext } from '../dav/context.js'
 process.env.SESSION_SECRET ??= 'a'.repeat(64)
 
 const fetchSubscriptionEvents = vi.fn()
+const fetchSubscriptionMetadata = vi.fn()
 vi.mock('../ical/subscription.js', () => ({
+  fetchSubscriptionMetadata: (...args: unknown[]) => fetchSubscriptionMetadata(...args),
   fetchSubscriptionEvents: (...args: unknown[]) => fetchSubscriptionEvents(...args),
 }))
 
@@ -94,7 +96,7 @@ describe('GET /api/subscriptions/events', () => {
     expect(fetchSubscriptionEvents).toHaveBeenCalledWith('https://example.com/feed.ics', {
       start: '2026-01-01T00:00:00.000Z',
       end: '2026-02-01T00:00:00.000Z',
-    })
+    }, expect.any(Function))
   })
 
   it('502s when fetching/parsing the feed fails', async () => {
@@ -258,7 +260,7 @@ describe('holiday calendars over HTTP', () => {
       url: '/api/subscriptions/events?url=holidays%3AUS&start=2026-01-01T00:00:00.000Z&end=2026-02-01T00:00:00.000Z',
     })
     expect(res.statusCode).toBe(200)
-    expect(fetchSubscriptionEvents).toHaveBeenCalledWith('holidays:US', expect.anything())
+    expect(fetchSubscriptionEvents).toHaveBeenCalledWith('holidays:US', expect.anything(), expect.any(Function))
   })
 
   it('does not count holiday calendars toward, or refuse them under, the in-flight cap', async () => {
@@ -280,5 +282,42 @@ describe('holiday calendars over HTTP', () => {
       url: '/api/subscriptions/events?url=holidays%3AZZ&start=2026-01-01T00:00:00.000Z&end=2026-02-01T00:00:00.000Z',
     })
     expect(res.statusCode).toBe(400)
+  })
+})
+
+describe('feed metadata (RFC 7986)', () => {
+  it("returns the feed's name and colour", async () => {
+    fetchSubscriptionMetadata.mockResolvedValue({ name: 'Team', color: '#008080', refreshSeconds: 60 })
+    const app = await buildApp()
+    const res = await app.inject({ method: 'GET', url: '/api/subscriptions/metadata?url=https%3A%2F%2Fexample.com%2Ff.ics' })
+    expect(res.json()).toEqual({ name: 'Team', color: '#008080' })
+  })
+
+  it('400s on a URL that is not a feed', async () => {
+    const app = await buildApp()
+    const res = await app.inject({ method: 'GET', url: '/api/subscriptions/metadata?url=ftp%3A%2F%2Fexample.com' })
+    expect(res.statusCode).toBe(400)
+    expect(fetchSubscriptionMetadata).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    [undefined, 2, 2],
+    [30 * 60, 29, 1],
+    [31 * 24 * 3600, 61, 2],
+  ])('caches per REFRESH-INTERVAL %s, within limits', async (refreshSeconds, minutesLater, fetches) => {
+    fetchSubscriptionEvents.mockImplementation(async (_url, _range, onMetadata: (m: object) => void) => {
+      onMetadata({ name: null, color: null, refreshSeconds: refreshSeconds ?? null })
+      return []
+    })
+    const app = await buildApp()
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(0)
+    try {
+      await app.inject({ method: 'GET', url: `/api/subscriptions/events?${validQuery}` })
+      clock.mockReturnValue(minutesLater * 60_000)
+      await app.inject({ method: 'GET', url: `/api/subscriptions/events?${validQuery}` })
+    } finally {
+      clock.mockRestore()
+    }
+    expect(fetchSubscriptionEvents).toHaveBeenCalledTimes(fetches)
   })
 })

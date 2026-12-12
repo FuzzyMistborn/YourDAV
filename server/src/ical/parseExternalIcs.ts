@@ -1,4 +1,6 @@
 import ICAL from 'ical.js'
+// Registers the RFC 7986 properties before anything is parsed.
+import './rfc7986.js'
 
 // A bare YYYYMMDD value (or list of them) on a date property that doesn't say
 // VALUE=DATE.

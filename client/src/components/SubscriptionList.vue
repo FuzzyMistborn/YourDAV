@@ -24,24 +24,45 @@ const sortedSubscriptions = computed(() => {
 const adding = ref(false)
 const newName = ref('')
 const newUrl = ref('')
-const nameInput = ref<HTMLInputElement | null>(null)
+const urlInput = ref<HTMLInputElement | null>(null)
+const submitting = ref(false)
+// Bumped to abandon an add that is still waiting on its feed.
+let addRequest = 0
 
 function toggleAdd(): void {
   adding.value = !adding.value
+  addRequest++
+  submitting.value = false
   // The bare `autofocus`/HTML default isn't honored on v-if re-insertion.
-  if (adding.value) void nextTick(() => nameInput.value?.focus())
+  if (adding.value) void nextTick(() => urlInput.value?.focus())
 }
 
 function onColorInput(id: string, event: Event): void {
   store.setColor(id, (event.target as HTMLInputElement).value)
 }
 
-function submitAdd(): void {
-  if (!newName.value.trim() || !newUrl.value.trim()) return
-  store.add(newName.value.trim(), newUrl.value.trim())
+// The feed's own name and colour fill in what wasn't typed.
+async function submitAdd(): Promise<void> {
+  const url = newUrl.value.trim()
+  if (!url || submitting.value) return
+  submitting.value = true
+  const request = ++addRequest
+  // A feed that can't be read is still added; the list then shows why.
+  const feed = await api.getSubscriptionMetadata(url).catch(() => null)
+  if (request !== addRequest) return // cancelled while loading
+  submitting.value = false
+  store.add(newName.value.trim() || feed?.name || feedHost(url), url, feed?.color ?? undefined)
   newName.value = ''
   newUrl.value = ''
   adding.value = false
+}
+
+function feedHost(url: string): string {
+  try {
+    return new URL(url.replace(/^webcal:/, 'https:')).hostname
+  } catch {
+    return url
+  }
 }
 
 // Built-in holiday calendars are ordinary subscriptions whose URL is
@@ -183,11 +204,11 @@ function confirmRemove(): void {
     </form>
 
     <form v-if="adding" class="subscription-list__form" @submit.prevent="submitAdd">
-      <input ref="nameInput" v-model="newName" type="text" :placeholder="$t('subscriptions.namePlaceholder')" required />
-      <input v-model="newUrl" type="url" :placeholder="$t('subscriptions.urlPlaceholder')" required />
+      <input ref="urlInput" v-model="newUrl" type="url" :placeholder="$t('subscriptions.urlPlaceholder')" required />
+      <input v-model="newName" type="text" :placeholder="$t('subscriptions.nameOptionalPlaceholder')" />
       <div class="subscription-list__form-actions">
-        <button type="button" class="btn btn-ghost" @click="adding = false">{{ $t('common.cancel') }}</button>
-        <button type="submit" class="btn btn-primary">{{ $t('common.add') }}</button>
+        <button type="button" class="btn btn-ghost" @click="toggleAdd">{{ $t('common.cancel') }}</button>
+        <button type="submit" class="btn btn-primary" :disabled="submitting">{{ $t('common.add') }}</button>
       </div>
     </form>
 

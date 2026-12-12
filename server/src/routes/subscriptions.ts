@@ -2,7 +2,7 @@ import type { CalendarObject } from '@yourdav/shared'
 import type { FastifyInstance } from 'fastify'
 import { readSubscriptionsProp, SettingsUnsupportedError, writeSubscriptionsProp } from '../dav/userSettings.js'
 import { holidayCountries, isHolidayUrl, isKnownHolidayUrl } from '../ical/holidays.js'
-import { fetchSubscriptionEvents } from '../ical/subscription.js'
+import { fetchSubscriptionEvents, fetchSubscriptionMetadata } from '../ical/subscription.js'
 import { requireSession } from './requireSession.js'
 
 // A feed is re-fetched and re-expanded on every view change, and the URL is
@@ -10,6 +10,8 @@ import { requireSession } from './requireSession.js'
 // concurrent ones share a single fetch) rather than each hitting the remote
 // server and the recurrence expander.
 const CACHE_TTL_MS = 60_000
+// A feed's REFRESH-INTERVAL (RFC 7986) lengthens that, up to this much.
+const MAX_CACHE_TTL_MS = 60 * 60_000
 const CACHE_MAX_ENTRIES = 100
 const cache = new Map<string, { expires: number; events: Promise<CalendarObject[]> }>()
 
@@ -54,6 +56,22 @@ interface StoredSubscription {
   name: string
   url: string
   color: string
+}
+
+/** Why `url` can't be fetched as a feed, or null. Only a protocol sanity check: the fetch guards the rest. */
+function feedUrlError(url: string): string | null {
+  // fetchSubscriptionEvents normalizes internally (webcal://, Google embed links).
+  let parsed: URL
+  try {
+    parsed = new URL(url.replace(/^webcal:\/\//, 'https://'))
+  } catch {
+    return 'Invalid subscription URL'
+  }
+  if (!isHolidayUrl(url) && parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+    return 'Only http(s)/webcal URLs are supported'
+  }
+  if (isHolidayUrl(url) && !isKnownHolidayUrl(url)) return 'Unknown holiday country'
+  return null
 }
 
 /** Strict shape check -- this is stored server-side and read back by every browser of the account. */
@@ -124,6 +142,28 @@ export async function subscriptionRoutes(app: FastifyInstance): Promise<void> {
     return reply.send(holidayCountries())
   })
 
+  // A feed's own name and colour, to prefill a new subscription.
+  app.get<{ Querystring: { url?: string } }>('/metadata', async (req, reply) => {
+    const dav = requireSession(req, reply)
+    if (!dav) return
+    const { url } = req.query
+    if (!url) return reply.code(400).send({ error: 'bad_request', message: 'url query param is required' })
+    const urlError = isHolidayUrl(url) ? 'Holiday calendars have no metadata' : feedUrlError(url)
+    if (urlError) return reply.code(400).send({ error: 'bad_request', message: urlError })
+
+    const metadata = withFetchSlot(`${dav.baseUrl}\n${dav.username}`, () => fetchSubscriptionMetadata(url))
+    if (!metadata) {
+      return reply.code(429).send({ error: 'too_many_requests', message: 'Too many subscription requests in progress' })
+    }
+    try {
+      const { name, color } = await metadata
+      return reply.send({ name, color })
+    } catch (err) {
+      req.log.warn({ err }, 'Failed to fetch subscription feed')
+      return reply.code(502).send({ error: 'bad_gateway', message: 'Could not fetch or parse the subscription feed' })
+    }
+  })
+
   app.get<{ Querystring: { url?: string; start?: string; end?: string } }>('/events', async (req, reply) => {
     // Fetches an arbitrary user-supplied URL server-side; safeFetchExternal
     // (server/src/dav/ssrf.ts) blocks private/loopback/link-local
@@ -147,21 +187,8 @@ export async function subscriptionRoutes(app: FastifyInstance): Promise<void> {
       return reply.code(400).send({ error: 'bad_request', message: 'start/end range is invalid or too large' })
     }
 
-    // fetchSubscriptionEvents normalizes internally (webcal://, Google embed
-    // links); this parse is only a protocol sanity check on the raw input.
-    let parsed: URL
-    try {
-      parsed = new URL(url.replace(/^webcal:\/\//, 'https://'))
-    } catch {
-      return reply.code(400).send({ error: 'bad_request', message: 'Invalid subscription URL' })
-    }
-    if (!isHolidayUrl(url) && parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-      return reply.code(400).send({ error: 'bad_request', message: 'Only http(s)/webcal URLs are supported' })
-    }
-
-    if (isHolidayUrl(url) && !isKnownHolidayUrl(url)) {
-      return reply.code(400).send({ error: 'bad_request', message: 'Unknown holiday country' })
-    }
+    const urlError = feedUrlError(url)
+    if (urlError) return reply.code(400).send({ error: 'bad_request', message: urlError })
 
     const now = Date.now()
     for (const [key, entry] of cache) {
@@ -170,7 +197,11 @@ export async function subscriptionRoutes(app: FastifyInstance): Promise<void> {
     const cacheKey = JSON.stringify([url, start, end])
     let cached = cache.get(cacheKey)
     if (!cached) {
-      const fetchFeed = () => fetchSubscriptionEvents(url, { start, end })
+      let refreshMs = 0
+      const fetchFeed = () =>
+        fetchSubscriptionEvents(url, { start, end }, (metadata) => {
+          refreshMs = (metadata.refreshSeconds ?? 0) * 1000
+        })
       // Holiday calendars are generated locally (no network), so they neither
       // count toward nor wait on the per-account fetch cap.
       const events = isHolidayUrl(url) ? fetchFeed() : withFetchSlot(`${dav.baseUrl}\n${dav.username}`, fetchFeed)
@@ -184,7 +215,7 @@ export async function subscriptionRoutes(app: FastifyInstance): Promise<void> {
       cache.set(cacheKey, entry)
       void events.then(
         () => {
-          entry.expires = Date.now() + CACHE_TTL_MS
+          entry.expires = Date.now() + Math.min(Math.max(refreshMs, CACHE_TTL_MS), MAX_CACHE_TTL_MS)
         },
         () => {},
       )

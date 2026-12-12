@@ -45,6 +45,7 @@ function event(overrides: Partial<CalendarObject> = {}): CalendarObject {
     isRecurring: false,
     rrule: null,
     color: null,
+    conferences: [],
     alarms: [],
     rdate: [],
     ...overrides,

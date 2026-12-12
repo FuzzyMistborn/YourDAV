@@ -530,6 +530,7 @@
     "holidaysName": "{country} holidays",
     "holidaysObservancesName": "{country} holidays & observances",
     "loadFailed": "Failed to load subscription",
+    "nameOptionalPlaceholder": "Name (optional)",
     "namePlaceholder": "Name",
     "observances": "Include observances (Mother's Day, Valentine's Day, Easter Sunday…)",
     "removeMessage": "Remove '{name}'? This only removes it from your subscription list; it doesn't affect the original calendar.",

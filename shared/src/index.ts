@@ -1,3 +1,5 @@
+export * from './colors.js'
+
 export interface TimeRange {
   start: string // ISO 8601
   end: string // ISO 8601
@@ -42,11 +44,18 @@ export interface CalendarObject {
   recurrenceId: string | null // ISO 8601 if this is an override occurrence
   isRecurring: boolean
   rrule: string | null
-  // RFC 7986 COLOR -- per-event override of the owning calendar's color.
-  // null/absent means "use the calendar's color."
+  // RFC 7986 COLOR, as #rrggbb -- per-event override of the owning calendar's
+  // color. null/absent means "use the calendar's color."
   color: string | null
+  // RFC 7986 CONFERENCE: links to join, read-only here.
+  conferences: Conference[]
   alarms: AlarmFields[]
   rdate: string[]
+}
+
+export interface Conference {
+  url: string
+  label: string | null
 }
 
 export type EditScope = 'this' | 'thisAndFuture' | 'all'

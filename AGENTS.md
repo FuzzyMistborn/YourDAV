@@ -266,6 +266,16 @@ values as written. `RECURRENCE-ID`/`EXDATE` come from `occurrenceTime`
 (same type and zone as `DTSTART`), and dates are added with `addTime`, since
 ical.js doesn't write `TZID` itself (`ical/values.ts`).
 
+## RFC 7986
+
+`COLOR` holds a CSS3 colour name; the exact `#rrggbb` the picker chose goes in
+`X-YOURDAV-COLOR` (`ical/rfc7986.ts`, which also registers these properties
+with ical.js). Supported: `COLOR`, `CONFERENCE` (shown as links), `NAME`/
+`COLOR`/`REFRESH-INTERVAL` from feeds (refresh capped at 1h), and `NAME`/
+`COLOR`/`UID`/`LAST-MODIFIED` on export. `IMAGE` is kept but never displayed
+(loading a remote image tells its host who is reading). `SOURCE`/`URL` aren't
+followed.
+
 ## API notes: tsdav / ical.js (non-obvious, from `dist/*.d.ts`)
 
 - **`createDAVClient(...)`** (the standalone fn) returns an anonymous
