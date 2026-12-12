@@ -6,6 +6,7 @@ import { fetchHolidayEvents, isHolidayUrl } from './holidays.js'
 import { parseExternalIcs } from './parseExternalIcs.js'
 import { expandCalendarObject } from './recurrence.js'
 import { registerEmbeddedTimezones } from './timezones.js'
+import { assignMissingUids } from './values.js'
 
 // Bounds how much work a single feed can force onto the server -- an
 // unbounded or malicious feed could otherwise contain enough VEVENTs to
@@ -74,13 +75,10 @@ export async function fetchSubscriptionEvents(url: string, range: TimeRange): Pr
   const vevents = comp.getAllSubcomponents('vevent').slice(0, MAX_SUBSCRIPTION_EVENTS)
 
   const groups = new Map<string, ICAL.Component[]>()
-  for (const [index, vevent] of vevents.entries()) {
-    let uid = vevent.getFirstPropertyValue('uid') as string | null
-    if (!uid) {
-      // Required, but not a reason to hide the event.
-      uid = `no-uid-${index}`
-      vevent.updatePropertyWithValue('uid', uid)
-    }
+  // Required, but not a reason to hide an event.
+  assignMissingUids(vevents, (index) => `no-uid-${index}`)
+  for (const vevent of vevents) {
+    const uid = vevent.getFirstPropertyValue('uid') as string
     const group = groups.get(uid) ?? []
     group.push(vevent)
     groups.set(uid, group)

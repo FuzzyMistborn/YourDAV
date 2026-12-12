@@ -148,13 +148,20 @@ function sameTime(time: ICAL.Time, iso: string, allDay: boolean, timezone: strin
 
 function setTimes(vevent: ICAL.Component, fields: EventFields): void {
   const event = new ICAL.Event(vevent)
-  // Unchanged times are left as written: floating stays floating, DURATION stays DURATION.
-  if (
-    vevent.hasProperty('dtstart') &&
-    sameTime(event.startDate, fields.start, fields.allDay, fields.timezone) &&
-    sameTime(event.endDate, fields.end, fields.allDay, fields.timezone)
-  ) {
-    return
+  // A DTEND in another zone than DTSTART (a flight, say) stays in that zone.
+  let endZone: ICAL.Timezone | null = null
+  if (vevent.hasProperty('dtstart')) {
+    const { startDate, endDate } = event
+    if (!endDate.isDate && endDate.zone.tzid !== startDate.zone.tzid && endDate.zone.tzid !== 'floating') {
+      endZone = endDate.zone
+    }
+    // Unchanged times are left as written: floating stays floating, DURATION stays DURATION.
+    if (
+      sameTime(startDate, fields.start, fields.allDay, fields.timezone) &&
+      sameTime(endDate, fields.end, fields.allDay, endZone?.tzid ?? fields.timezone)
+    ) {
+      return
+    }
   }
   // DTEND and DURATION must not both be present.
   for (const name of ['dtstart', 'dtend', 'duration']) vevent.removeAllProperties(name)
@@ -180,6 +187,7 @@ function setTimes(vevent: ICAL.Component, fields: EventFields): void {
     start = start.convertToZone(zone)
     end = end.convertToZone(zone)
   }
+  if (endZone) end = end.convertToZone(endZone)
   event.startDate = start
   event.endDate = end
 }
@@ -220,7 +228,15 @@ function setRrule(vevent: ICAL.Component, rrule: string | null): void {
 
 function setRdates(vevent: ICAL.Component, fields: EventFields): void {
   const key = (iso: string): string => (iso.length === 10 ? iso : String(new Date(iso).getTime()))
-  if (parseRdates(vevent).map(key).sort().join() === fields.rdate.map(key).sort().join()) return
+  const current = vevent
+    .getAllProperties('rdate')
+    .flatMap((p) => p.getValues())
+    .filter((v): v is ICAL.Time => v instanceof ICAL.Time)
+  const same = (time: ICAL.Time, iso: string): boolean =>
+    !time.isDate && time.zone.tzid === 'floating'
+      ? sameTime(time, iso, false, fields.timezone)
+      : key(icalTimeToString(time)) === key(iso)
+  if (current.length === fields.rdate.length && current.every((t) => fields.rdate.some((iso) => same(t, iso)))) return
   // PERIOD values aren't in `fields`, so they aren't the editor's to remove.
   for (const prop of vevent.getAllProperties('rdate')) {
     if (prop.type !== 'period') vevent.removeProperty(prop)
