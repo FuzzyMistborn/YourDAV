@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { DateTime } from 'luxon'
+import { DateTime, Info } from 'luxon'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { parseTime } from '../lib/parseTime.js'
 import { useSettingsStore } from '../stores/settings.js'
 
 const props = defineProps<{ modelValue: string }>() // 'HH:mm', 24h
@@ -8,36 +9,34 @@ const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
 
 const settingsStore = useSettingsStore()
 
-const STEP_MINUTES = 5
-// Free-text parsing stays lenient regardless of the display format setting,
-// so users can type either style.
-const PARSE_FORMATS = ['h:mm a', 'h:mma', 'H:mm', 'Hmm', 'h a', 'ha', 'h']
+const STEP_MINUTES = 15
 
 interface Option {
   value: string
   label: string
-  searchKey: string
 }
 
 const displayFormat = computed(() => (settingsStore.timeFormat === '24h' ? 'HH:mm' : 'h:mm a'))
 
+function labelFor(value: string): string {
+  const dt = DateTime.fromFormat(value, 'HH:mm')
+  return dt.isValid ? dt.toFormat(displayFormat.value) : value
+}
+
+function optionFor(value: string): Option {
+  return { value, label: labelFor(value) }
+}
+
 const OPTIONS = computed<Option[]>(() => {
   const options: Option[] = []
-  for (let h = 0; h < 24; h++) {
-    for (let m = 0; m < 60; m += STEP_MINUTES) {
-      const value = `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`
-      const label = DateTime.fromFormat(value, 'HH:mm').toFormat(displayFormat.value)
-      options.push({ value, label, searchKey: label.toLowerCase().replace(/[^a-z0-9]/g, '') })
-    }
+  for (let total = 0; total < 24 * 60; total += STEP_MINUTES) {
+    const h = String(Math.floor(total / 60)).padStart(2, '0')
+    const m = String(total % 60).padStart(2, '0')
+    options.push(optionFor(`${h}:${m}`))
   }
   return options
 })
 
-function labelFor(value: string): string {
-  return OPTIONS.value.find((o) => o.value === value)?.label ?? value
-}
-
-const rootEl = ref<HTMLElement | null>(null)
 const inputEl = ref<HTMLInputElement | null>(null)
 const listEl = ref<HTMLElement | null>(null)
 const optionEls = ref<Record<string, HTMLElement | null>>({})
@@ -48,22 +47,28 @@ const highlighted = ref(-1)
 // Query starts each open already populated with the current value's label
 // (so it's visible/selectable), but that same text must not filter the
 // list down to just itself -- only text the user actually types should
-// narrow the options. Cleared whenever the list opens, set once real
+// replace the options. Cleared whenever the list opens, set once real
 // keyboard input happens.
 const hasEdited = ref(false)
-const listStyle = ref({ top: '0px', left: '0px', width: '0px' })
+const listStyle = ref<Record<string, string>>({})
 
 // The dropdown is teleported to <body> and positioned with fixed
 // coordinates -- it's rendered inside a modal dialog that has
 // `overflow-y: auto`, which would otherwise clip an absolutely-positioned
-// dropdown the moment it extends past the dialog's own bounds.
+// dropdown the moment it extends past the dialog's own bounds. It goes above
+// the input when it doesn't fit below and there is more room up there.
+const LIST_MAX_PX = 200
 function updateListPosition(): void {
   const rect = inputEl.value?.getBoundingClientRect()
   if (!rect) return
+  const below = window.innerHeight - rect.bottom - 8
+  const above = rect.top - 8
+  const flip = below < LIST_MAX_PX && above > below
   listStyle.value = {
-    top: `${rect.bottom + 4}px`,
+    ...(flip ? { bottom: `${window.innerHeight - rect.top + 4}px` } : { top: `${rect.bottom + 4}px` }),
     left: `${rect.left}px`,
     width: `${rect.width}px`,
+    maxHeight: `${Math.min(LIST_MAX_PX, flip ? above : below)}px`,
   }
 }
 
@@ -74,22 +79,14 @@ watch(
   },
 )
 
-// A hovering mouse can set `highlighted` (below) with no relation to what's
-// being typed -- since the dropdown sits right under the input the user
-// just clicked, the cursor is very likely already resting on some option.
-// Any keystroke must clear that so Enter falls through to parsing the
-// typed text, rather than silently jumping to whatever's under the mouse.
-watch(query, () => {
-  highlighted.value = -1
-})
+const candidates = computed(() =>
+  parseTime(query.value, settingsStore.timeFormat, Info.meridiems()),
+)
 
-const filteredOptions = computed<Option[]>(() => {
-  if (!hasEdited.value) return OPTIONS.value
-  const normalized = query.value.toLowerCase().replace(/[^a-z0-9]/g, '')
-  if (!normalized) return OPTIONS.value
-  const matches = OPTIONS.value.filter((o) => o.searchKey.includes(normalized))
-  return matches.length > 0 ? matches : OPTIONS.value
-})
+// While the user types, the list is just what the text can be read as.
+const visibleOptions = computed<Option[]>(() =>
+  hasEdited.value && query.value.trim() ? candidates.value.map(optionFor) : OPTIONS.value,
+)
 
 function openList(): void {
   if (open.value) return
@@ -98,58 +95,68 @@ function openList(): void {
   hasEdited.value = false
   updateListPosition()
   nextTick(() => {
-    const current = optionEls.value[props.modelValue]
-    current?.scrollIntoView({ block: 'center' })
+    // An off-grid value (9:07) has no row of its own: scroll to its slot.
+    const [h, m] = props.modelValue.split(':').map(Number)
+    const slot = OPTIONS.value[Math.floor((h * 60 + m) / STEP_MINUTES)]
+    if (slot) optionEls.value[slot.value]?.scrollIntoView({ block: 'center' })
   })
 }
 
 function closeList(revert: boolean): void {
   open.value = false
   highlighted.value = -1
+  hasEdited.value = false
   if (revert) query.value = labelFor(props.modelValue)
 }
 
-function select(option: Option): void {
-  emit('update:modelValue', option.value)
-  query.value = option.label
+function choose(value: string): void {
+  if (value !== props.modelValue) emit('update:modelValue', value)
+  query.value = labelFor(value)
   closeList(false)
 }
 
-function parseFreeText(text: string): string | null {
-  const trimmed = text.trim()
-  if (!trimmed) return null
-  for (const fmt of PARSE_FORMATS) {
-    const dt = DateTime.fromFormat(trimmed, fmt)
-    if (dt.isValid) {
-      const rounded = Math.round(dt.minute / STEP_MINUTES) * STEP_MINUTES
-      return dt.set({ minute: 0, second: 0, millisecond: 0 }).plus({ minutes: rounded }).toFormat('HH:mm')
-    }
-  }
-  return null
+// Applies what was typed; text that isn't a time goes back to the old value.
+function commit(): void {
+  const parsed = hasEdited.value ? candidates.value[0] : undefined
+  if (parsed) choose(parsed)
+  else closeList(true)
 }
 
 function onEnter(): void {
-  if (highlighted.value >= 0 && filteredOptions.value[highlighted.value]) {
-    select(filteredOptions.value[highlighted.value])
-    return
-  }
-  const parsed = parseFreeText(query.value)
-  if (parsed) {
-    emit('update:modelValue', parsed)
-    query.value = labelFor(parsed)
-    closeList(false)
-  } else {
-    closeList(true)
-  }
+  const option = open.value ? visibleOptions.value[highlighted.value] : undefined
+  if (option) choose(option.value)
+  else commit()
+}
+
+function onEscape(event: KeyboardEvent): void {
+  // With the list closed, Esc belongs to the surrounding dialog.
+  if (!open.value) return
+  event.preventDefault()
+  event.stopPropagation()
+  closeList(true)
+}
+
+// Each keystroke highlights the best reading of the text, so Enter takes that
+// rather than whatever the mouse happens to be resting on.
+function onInput(): void {
+  openList()
+  hasEdited.value = true
+  highlighted.value = candidates.value.length > 0 ? 0 : -1
 }
 
 function onArrow(direction: 1 | -1): void {
   openList()
-  const count = filteredOptions.value.length
+  const count = visibleOptions.value.length
   if (count === 0) return
-  highlighted.value = (highlighted.value + direction + count) % count
+  if (highlighted.value < 0) {
+    // Start from the current value rather than midnight.
+    const current = visibleOptions.value.findIndex((o) => o.value >= props.modelValue)
+    highlighted.value = current < 0 ? count - 1 : current
+  } else {
+    highlighted.value = (highlighted.value + direction + count) % count
+  }
   nextTick(() => {
-    const opt = filteredOptions.value[highlighted.value]
+    const opt = visibleOptions.value[highlighted.value]
     if (opt) optionEls.value[opt.value]?.scrollIntoView({ block: 'nearest' })
   })
 }
@@ -157,19 +164,6 @@ function onArrow(direction: 1 | -1): void {
 function onFocus(event: FocusEvent): void {
   openList()
   if (event.target instanceof HTMLInputElement) event.target.select()
-}
-
-function onDocumentClick(event: MouseEvent): void {
-  if (open.value && rootEl.value && !rootEl.value.contains(event.target as Node)) {
-    const parsed = parseFreeText(query.value)
-    if (parsed) {
-      emit('update:modelValue', parsed)
-      query.value = labelFor(parsed)
-    } else {
-      query.value = labelFor(props.modelValue)
-    }
-    open.value = false
-  }
 }
 
 function onScrollOrResize(event: Event): void {
@@ -181,36 +175,38 @@ function onScrollOrResize(event: Event): void {
 }
 
 onMounted(() => {
-  document.addEventListener('mousedown', onDocumentClick)
   window.addEventListener('scroll', onScrollOrResize, true)
   window.addEventListener('resize', onScrollOrResize)
 })
 onBeforeUnmount(() => {
-  document.removeEventListener('mousedown', onDocumentClick)
   window.removeEventListener('scroll', onScrollOrResize, true)
   window.removeEventListener('resize', onScrollOrResize)
 })
 </script>
 
 <template>
-  <div ref="rootEl" class="combobox">
+  <div class="combobox">
     <input
       ref="inputEl"
       v-model="query"
       type="text"
       autocomplete="off"
       class="combobox__input"
-      @input="hasEdited = true"
+      role="combobox"
+      :aria-expanded="open"
+      @input="onInput"
       @focus="onFocus"
+      @click="openList"
+      @blur="commit"
       @keydown.down.prevent="onArrow(1)"
       @keydown.up.prevent="onArrow(-1)"
       @keydown.enter.prevent="onEnter"
-      @keydown.esc.prevent="closeList(true)"
+      @keydown.esc="onEscape"
     />
     <Teleport to="body">
-      <ul v-if="open" ref="listEl" class="combobox__list" role="listbox" :style="listStyle">
+      <ul v-if="open" ref="listEl" class="combobox__list" role="listbox" :style="listStyle" @mousedown.prevent>
         <li
-          v-for="(option, index) in filteredOptions"
+          v-for="(option, index) in visibleOptions"
           :key="option.value"
           :ref="(el) => (optionEls[option.value] = el as HTMLElement | null)"
           class="combobox__option"
@@ -219,12 +215,13 @@ onBeforeUnmount(() => {
             'combobox__option--current': option.value === modelValue,
           }"
           role="option"
-          @mousedown.prevent="select(option)"
+          :aria-selected="option.value === modelValue"
+          @mousedown.prevent="choose(option.value)"
           @mouseenter="highlighted = index"
         >
           {{ option.label }}
         </li>
-        <li v-if="filteredOptions.length === 0" class="combobox__empty">{{ $t('search.noMatches') }}</li>
+        <li v-if="visibleOptions.length === 0" class="combobox__empty">{{ $t('search.noMatches') }}</li>
       </ul>
     </Teleport>
   </div>
@@ -244,7 +241,6 @@ onBeforeUnmount(() => {
 .combobox__list {
   position: fixed;
   z-index: 1000;
-  max-height: 12.5rem;
   overflow-y: auto;
   margin: 0;
   padding: 0.25rem;

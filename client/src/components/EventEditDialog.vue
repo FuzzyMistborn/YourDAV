@@ -83,8 +83,6 @@ function ordinalLabel(ordinal: number): string {
 // -1 means "last" (RRULE's own convention for a negative BYDAY ordinal).
 const MONTHLY_ORDINALS = [1, 2, 3, 4, -1] as const
 
-const TIME_STEP_MINUTES = 5
-
 // `iso` is always a UTC instant (mapper.ts serializes via toJSDate().toISOString()),
 // so the wall-clock date/time it prints depends entirely on which zone it's
 // read back in. Without an explicit zone, Luxon converts to the *browser's*
@@ -97,9 +95,7 @@ function initialDate(iso: string, zone: string): string {
   return DateTime.fromISO(iso, { zone }).toFormat('yyyy-LL-dd')
 }
 function initialTime(iso: string, zone: string): string {
-  const dt = DateTime.fromISO(iso, { zone })
-  const roundedMinute = Math.round(dt.minute / TIME_STEP_MINUTES) * TIME_STEP_MINUTES
-  return dt.set({ minute: 0, second: 0, millisecond: 0 }).plus({ minutes: roundedMinute }).toFormat('HH:mm')
+  return DateTime.fromISO(iso, { zone }).toFormat('HH:mm')
 }
 
 interface ParsedRepeat {
