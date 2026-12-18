@@ -40,7 +40,10 @@ function onDocumentMouseDown(event: MouseEvent): void {
 function onKeydown(event: KeyboardEvent): void {
   if (event.key === 'Escape') emit('close')
 }
-function onScrollOrResize(): void {
+function onScrollOrResize(event?: Event): void {
+  // Scrolling the popover's own (long) description must not dismiss it.
+  const t = event?.target
+  if (t instanceof Node && popoverEl.value?.contains(t)) return
   emit('close')
 }
 
