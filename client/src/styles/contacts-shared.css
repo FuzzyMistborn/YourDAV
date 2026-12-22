@@ -1,0 +1,68 @@
+/* Rules used by more than one contacts component. Each imports this as a scoped
+   stylesheet, so nothing here leaks to the rest of the app. */
+.btn-sm {
+  padding: 0.25rem 0.6rem;
+  font-size: 0.78rem;
+}
+
+.detail-card {
+  max-width: 640px;
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+}
+
+.btn-text {
+  background: none;
+  border: none;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--color-primary);
+  cursor: pointer;
+  padding: 0;
+}
+
+.btn-text:hover {
+  text-decoration: underline;
+}
+
+.sidebar__io .btn {
+  /* Wrap whole buttons, never a label. */
+  flex: 1 0 auto;
+  white-space: nowrap;
+  text-align: center;
+  text-decoration: none;
+}
+
+.sidebar__error,
+.edit-form__error,
+.pane-state--error {
+  color: var(--color-danger, #c0392b);
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+  margin-bottom: 0.4rem;
+}
+
+.chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.1rem 0.55rem;
+  border-radius: 999px;
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
+  font-size: 0.78rem;
+}
+
+.chip button {
+  border: none;
+  background: none;
+  color: inherit;
+  cursor: pointer;
+  padding: 0;
+  line-height: 1;
+}

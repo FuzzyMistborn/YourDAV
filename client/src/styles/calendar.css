@@ -1,0 +1,147 @@
+/* FullCalendar theme overrides -- unscoped since FullCalendar renders its
+   own markup (and its popovers / drag mirror under <body>) outside Vue's
+   scoping attribute reach. The classic palette is remapped onto the app's
+   tokens, which already switch on <html data-theme>, so dark mode follows
+   without setting FullCalendar's own colorScheme option. :root:root outranks
+   palette.css's :root regardless of stylesheet order. */
+:root:root {
+  --fc-classic-button: var(--color-surface);
+  --fc-classic-button-border: var(--color-border-strong);
+  --fc-classic-button-strong: var(--color-primary);
+  --fc-classic-button-strong-border: var(--color-primary);
+  --fc-classic-button-outline: var(--color-primary-soft);
+  --fc-classic-button-foreground: var(--color-text);
+  --fc-classic-primary: var(--color-primary);
+  --fc-classic-primary-foreground: #fff;
+  --fc-classic-highlight: color-mix(in srgb, var(--color-primary) 18%, transparent);
+  --fc-classic-today: var(--color-primary-soft);
+  --fc-classic-now: var(--color-danger);
+  --fc-classic-background: var(--color-surface);
+  --fc-classic-faint: var(--color-surface-hover);
+  --fc-classic-muted: var(--color-surface-hover);
+  --fc-classic-strong: var(--color-border-strong);
+  --fc-classic-foreground: var(--color-text);
+  --fc-classic-faint-foreground: var(--color-text-faint);
+  --fc-classic-muted-foreground: var(--color-text-muted);
+  --fc-classic-border: var(--color-border);
+  --fc-classic-strong-border: var(--color-border-strong);
+}
+.calendar-card {
+  font-family: var(--font-sans);
+}
+.calendar-card .yc-fc-title {
+  font-size: 1.05rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+.calendar-card .yc-fc-button {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-strong);
+  color: var(--color-text);
+  box-shadow: none;
+  text-transform: capitalize;
+  font-weight: 500;
+  padding: 0.35rem 0.7rem;
+}
+.calendar-card .yc-fc-button:hover {
+  background: var(--color-surface-hover);
+  color: var(--color-text);
+}
+.calendar-card .yc-fc-button:focus-visible {
+  box-shadow: 0 0 0 3px var(--color-primary-soft);
+}
+.calendar-card .yc-fc-button.yc-fc-button-active,
+.calendar-card .yc-fc-button:not(:disabled):active {
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+  color: white;
+}
+.calendar-card .yc-fc-button:disabled {
+  opacity: 0.5;
+}
+.calendar-card .yc-fc-day-header {
+  color: var(--color-text-muted);
+  font-weight: 500;
+  font-size: 0.78rem;
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+  padding: 0.5rem 0;
+}
+.calendar-card .yc-fc-day-number {
+  color: var(--color-text-muted);
+  font-size: 0.82rem;
+  padding: 0.4rem;
+}
+.calendar-card .yc-fc-day-number.yc-fc-today {
+  color: var(--color-primary);
+  font-weight: 600;
+}
+.calendar-card .yc-fc-event {
+  border-radius: 5px;
+  font-size: 0.82rem;
+  font-weight: 600;
+}
+/* Block events (all-day, multi-day and week/day columns): a tinted fill with
+   a solid accent bar and normal text, rather than a saturated block with
+   white text -- much easier to read, especially on light calendar colors. */
+.calendar-card .yc-fc-event-block {
+  background-color: color-mix(in srgb, var(--fc-event-color) 24%, var(--color-surface));
+}
+.calendar-card .yc-fc-event-block::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 6px;
+  background: var(--fc-event-color);
+  border-radius: 4px 0 0 4px;
+  pointer-events: none;
+}
+.calendar-card .yc-fc-event-block-inner {
+  padding-left: 12px;
+}
+.calendar-card .yc-fc-event-block,
+.calendar-card .yc-fc-event-block * {
+  color: var(--color-text);
+}
+.calendar-card .yc-fc-agenda-bar {
+  width: 5px;
+  height: 1.3em;
+  border-radius: 3px;
+  background: var(--fc-event-color);
+}
+.calendar-card .yc-fc-slot-label {
+  color: var(--color-text-faint);
+  font-size: 0.75rem;
+}
+
+/* --- Print --- the live FullCalendar prints its own table markup badly
+   (missing grid lines, header not aligned to the day columns), so while
+   printing the app renders a purpose-built static <PrintView> instead and
+   this block hides everything else. Unscoped so it reaches the teleported
+   toast/popover and PrintView's host element. */
+.print-only {
+  display: none;
+}
+@media print {
+  body,
+  #app,
+  .layout {
+    display: block !important;
+    height: auto !important;
+    overflow: visible !important;
+  }
+  .sidebar,
+  .main,
+  .undo-toast,
+  .popover,
+  .overlay {
+    display: none !important;
+  }
+  .print-only {
+    display: block !important;
+  }
+  @page {
+    size: landscape;
+    margin: 1cm;
+  }
+}

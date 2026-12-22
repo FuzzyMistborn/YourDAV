@@ -274,10 +274,11 @@ export const useContactsStore = defineStore('contacts', () => {
   }
 
   async function createContact(bookId: string, input: ContactInput): Promise<Contact> {
+    const selectedBefore = selectedId.value
     const created = await api.createContact(bookId, input)
     addToCache(created)
     contactsLoadedAt.value[bookId] = Date.now()
-    selectedId.value = created.id
+    if (selectedId.value === selectedBefore) selectedId.value = created.id
     return created
   }
 
@@ -286,8 +287,6 @@ export const useContactsStore = defineStore('contacts', () => {
     const updated = await api.updateContact(bookId, { ...input, href: existing.href, etag: existing.etag })
     contactsByBook.value[bookId] = (contactsByBook.value[bookId] ?? []).map((c) => (c.id === existing.id ? updated : c))
     contactsLoadedAt.value[bookId] = Date.now()
-    // The id is derived from the href, so it is stable across an edit.
-    selectedId.value = updated.id
     return updated
   }
 

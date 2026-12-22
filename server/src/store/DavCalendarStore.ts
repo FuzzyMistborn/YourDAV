@@ -24,8 +24,20 @@ import {
 import { icsToCalendarObject } from '../ical/mapper.js'
 import { expandCalendarObject } from '../ical/recurrence.js'
 import type { CalendarStore, ObjectRef, RawObject, RawObjectWithHref } from './CalendarStore.js'
-import { EtagConflictError } from './errors.js'
+import { EtagConflictError, ForbiddenError, WriteRefusedError } from './errors.js'
 import { decodeUrlId, encodeId } from './idCodec.js'
+
+/**
+ * A failed object write. A 4xx means the server did not apply it, except where
+ * the answer says nothing about that: a timeout, or a resource that is already
+ * gone (which a repeated delete would also report).
+ */
+function writeError(verb: string, response: Response): Error {
+  const { status, statusText } = response
+  const refused = status >= 400 && status < 500 && ![404, 408, 410].includes(status)
+  const message = `Failed to ${verb} calendar object: ${status} ${statusText}`
+  return refused ? new WriteRefusedError(message) : new Error(message)
+}
 
 export class DavCalendarStore implements CalendarStore {
   async discoverCalendars(ctx: DavContext): Promise<Calendar[]> {
@@ -261,6 +273,18 @@ export class DavCalendarStore implements CalendarStore {
     }
   }
 
+  /**
+   * A server that rewrites what it was sent (Baikal does, for events with
+   * attendees) returns no ETag, so ask. Failing to must not fail the write.
+   */
+  private async etagAfterWrite(ctx: DavContext, href: string): Promise<string | undefined> {
+    try {
+      return (await this.getRawObject(ctx, href)).etag || undefined
+    } catch {
+      return undefined
+    }
+  }
+
   async createObject(ctx: DavContext, calendarId: string, ics: string): Promise<CalendarObject> {
     const client = await createClient(ctx)
     const url = decodeUrlId(calendarId)
@@ -272,12 +296,15 @@ export class DavCalendarStore implements CalendarStore {
       filename,
       iCalString: ics,
     })
+    if (response.status === 403) {
+      throw new ForbiddenError('The CalDAV server refused this change')
+    }
     if (!response.ok) {
-      throw new Error(`Failed to create calendar object: ${response.status} ${response.statusText}`)
+      throw writeError('create', response)
     }
 
     const href = new URL(filename, url.endsWith('/') ? url : `${url}/`).toString()
-    const etag = response.headers.get('etag') ?? ''
+    const etag = response.headers.get('etag') ?? (await this.etagAfterWrite(ctx, href)) ?? ''
     return icsToCalendarObject(ics, calendarId, href, etag)
   }
 
@@ -292,11 +319,14 @@ export class DavCalendarStore implements CalendarStore {
     if (response.status === 412) {
       throw new EtagConflictError('Calendar object changed since it was last read')
     }
+    if (response.status === 403) {
+      throw new ForbiddenError('The CalDAV server refused this change')
+    }
     if (!response.ok) {
-      throw new Error(`Failed to update calendar object: ${response.status} ${response.statusText}`)
+      throw writeError('update', response)
     }
 
-    const etag = response.headers.get('etag') ?? obj.etag
+    const etag = response.headers.get('etag') ?? (await this.etagAfterWrite(ctx, obj.href)) ?? obj.etag
     return icsToCalendarObject(ics, obj.calendarId, obj.href, etag)
   }
 
@@ -305,13 +335,17 @@ export class DavCalendarStore implements CalendarStore {
     const client = await createClient(ctx)
     const response = await client.deleteCalendarObject({
       calendarObject: { url: obj.href, etag: obj.etag },
-      headers: { 'If-Match': obj.etag },
+      // Some servers return no ETag on create; an empty If-Match would never match.
+      headers: obj.etag ? { 'If-Match': obj.etag } : {},
     })
     if (response.status === 412) {
       throw new EtagConflictError('Calendar object changed since it was last read')
     }
+    if (response.status === 403) {
+      throw new ForbiddenError('The CalDAV server refused this change')
+    }
     if (!response.ok) {
-      throw new Error(`Failed to delete calendar object: ${response.status} ${response.statusText}`)
+      throw writeError('delete', response)
     }
   }
 

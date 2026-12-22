@@ -1,0 +1,5 @@
+{
+  // What ships: the same sources as tsconfig.json, without the tests.
+  "extends": "./tsconfig.json",
+  "exclude": ["src/**/*.test.ts"]
+}

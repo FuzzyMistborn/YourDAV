@@ -95,8 +95,25 @@ describe('GET /api/search', () => {
     expect(res.statusCode).toBe(200)
     const results = res.json() as CalendarObject[]
     expect(results).toHaveLength(3)
-    // sorted by start ascending
-    expect(results.map((r) => r.start)).toEqual(['2026-03-05T12:00:00.000Z', '2026-03-10T15:00:00.000Z', '2026-03-20T09:00:00.000Z'])
+    // all in the past: newest first
+    expect(results.map((r) => r.start)).toEqual(['2026-03-20T09:00:00.000Z', '2026-03-10T15:00:00.000Z', '2026-03-05T12:00:00.000Z'])
+  })
+
+  it('puts current and upcoming matches first, so the cap drops the oldest', async () => {
+    const at = (days: number) => new Date(Date.now() + days * 86400000).toISOString()
+    const timed = (uid: string, start: number, end = start) => event({ uid, start: at(start), end: at(end) })
+    storeMock.discoverCalendars.mockResolvedValue([calendar('cal1')])
+    storeMock.getEvents.mockResolvedValue([
+      ...Array.from({ length: 30 }, (_, i) => timed(`old${i}`, -100 + i)),
+      timed('later', 20),
+      timed('soon', 2),
+      timed('ongoing', -1, 1),
+    ])
+    const app = await buildApp()
+    const results = (await app.inject({ method: 'GET', url: '/api/search?q=standup' })).json() as CalendarObject[]
+    expect(results.slice(0, 4).map((r) => r.uid)).toEqual(['ongoing', 'soon', 'later', 'old29'])
+    expect(results).toHaveLength(25)
+    expect(results.some((r) => r.uid === 'old0')).toBe(false)
   })
 
   it('applies a default ~365-day-past/~730-day-future window when start/end are omitted', async () => {
@@ -155,10 +172,10 @@ describe('GET /api/search', () => {
 
       const results = res.json() as CalendarObject[]
       expect(results).toHaveLength(25)
-      expect(storeMock.searchEvents).toHaveBeenCalledWith(dav, 'standup')
+      expect(storeMock.searchEvents).toHaveBeenCalledWith(dav, 'standup', 'utc')
       expect(storeMock.discoverCalendars).not.toHaveBeenCalled()
       expect(storeMock.getEvents).not.toHaveBeenCalled()
-      expect(results[0].start < results[24].start).toBe(true)
+      expect(results[0]!.start > results[24]!.start).toBe(true)
     })
   })
 })

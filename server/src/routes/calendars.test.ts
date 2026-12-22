@@ -353,3 +353,154 @@ describe('POST /api/calendars/:id/import', () => {
     expect(storeMock.createObject).toHaveBeenCalledTimes(5)
   })
 })
+
+describe('PUT /api/calendars/:id/events/:uid (multi-step writes)', () => {
+  const OTHER_ID = Buffer.from('https://caldav.example.com/dav/cal2/', 'utf8').toString('base64url')
+  const fields = {
+    summary: 'Standup',
+    description: null,
+    location: null,
+    start: '2026-03-17T15:00:00.000Z',
+    end: '2026-03-17T15:30:00.000Z',
+    allDay: false,
+    timezone: null,
+    rrule: 'FREQ=WEEKLY;COUNT=5',
+    color: null,
+    alarms: [],
+    rdate: [],
+  }
+  const ics = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//test//EN',
+    'BEGIN:VEVENT',
+    'UID:uid1',
+    'DTSTAMP:20260101T000000Z',
+    'DTSTART:20260310T150000Z',
+    'DTEND:20260310T153000Z',
+    'RRULE:FREQ=WEEKLY;COUNT=5',
+    'SUMMARY:Standup',
+    'END:VEVENT',
+    'END:VCALENDAR',
+  ].join('\r\n')
+  const created = { uid: 'new', href: 'events/new.ics', etag: '"new"' }
+
+  async function put(body: Record<string, unknown>) {
+    const app = await buildApp()
+    return app.inject({
+      method: 'PUT',
+      url: `/api/calendars/${CAL_ID}/events/uid1`,
+      payload: { href: 'events/uid1.ics', etag: '"v1"', recurrenceId: '2026-03-17T15:00:00.000Z', fields, ...body },
+    })
+  }
+
+  beforeEach(() => {
+    storeMock.discoverCalendars.mockResolvedValue([calendar(), calendar({ id: OTHER_ID })])
+    storeMock.getRawObject.mockResolvedValue({ ics, etag: '"v1"' })
+    storeMock.createObject.mockResolvedValue(created)
+    storeMock.updateObject.mockResolvedValue({ uid: 'uid1' })
+    storeMock.deleteObject.mockResolvedValue(undefined)
+  })
+
+  it.each([
+    { scope: 'this' },
+    { scope: 'thisAndFuture' },
+    { scope: 'all' },
+    { scope: 'all', calendarId: OTHER_ID },
+  ])('writes nothing when the client copy is stale ($scope)', async (body) => {
+    const res = await put({ ...body, etag: '"old"' })
+    expect(res.statusCode).toBe(412)
+    expect(storeMock.createObject).not.toHaveBeenCalled()
+    expect(storeMock.updateObject).not.toHaveBeenCalled()
+    expect(storeMock.deleteObject).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { scope: 'thisAndFuture', fails: 'updateObject' as const },
+    { scope: 'this', calendarId: OTHER_ID, fails: 'updateObject' as const },
+    { scope: 'all', calendarId: OTHER_ID, fails: 'deleteObject' as const },
+  ])('keeps the new object when the second write may have been applied ($scope)', async ({ fails, ...body }) => {
+    // A lost response: the server did the write, we just never heard.
+    storeMock[fails].mockRejectedValueOnce(new Error('socket hang up'))
+    const res = await put(body)
+    expect(res.statusCode).toBe(500)
+    // Only the failed delete of the original, never a rollback of the copy.
+    expect(storeMock.deleteObject).not.toHaveBeenCalledWith(dav, expect.objectContaining({ uid: 'new' }))
+  })
+
+  it.each([
+    { scope: 'thisAndFuture', fails: 'updateObject' as const },
+    { scope: 'all', calendarId: OTHER_ID, fails: 'deleteObject' as const },
+  ])('removes the new object if the write to the original fails ($scope)', async ({ fails, ...body }) => {
+    storeMock[fails].mockRejectedValueOnce(new EtagConflictError('raced'))
+    const res = await put(body)
+    expect(res.statusCode).toBe(412)
+    expect(storeMock.deleteObject).toHaveBeenLastCalledWith(dav, {
+      calendarId: body.calendarId ?? CAL_ID,
+      uid: 'new',
+      href: 'events/new.ics',
+      etag: '"new"',
+    })
+  })
+
+  it.each(['this', 'thisAndFuture'])('honours a calendar change for scope %s', async (scope) => {
+    const res = await put({ scope, calendarId: OTHER_ID })
+    expect(res.statusCode).toBe(200)
+    expect(storeMock.createObject).toHaveBeenCalledWith(dav, OTHER_ID, expect.stringContaining('SUMMARY:Standup'))
+    expect(storeMock.updateObject).toHaveBeenCalledWith(
+      dav,
+      expect.objectContaining({ calendarId: CAL_ID, uid: 'uid1' }),
+      expect.any(String),
+    )
+  })
+
+  it('does not move an occurrence into a read-only calendar', async () => {
+    storeMock.discoverCalendars.mockResolvedValue([calendar(), calendar({ id: OTHER_ID, readOnly: true })])
+    const res = await put({ scope: 'this', calendarId: OTHER_ID })
+    expect(res.statusCode).toBe(403)
+    expect(storeMock.createObject).not.toHaveBeenCalled()
+  })
+})
+
+describe('DELETE /api/calendars/:id/events/:uid', () => {
+  it.each(['this', 'thisAndFuture'])('refuses "%s" without saying which occurrence', async (scope) => {
+    storeMock.discoverCalendars.mockResolvedValue([calendar()])
+    const app = await buildApp()
+    const res = await app.inject({
+      method: 'DELETE',
+      url: `/api/calendars/${CAL_ID}/events/uid1`,
+      payload: { href: 'events/uid1.ics', etag: '"v1"', scope, recurrenceId: null },
+    })
+    expect(res.statusCode).toBe(400)
+    expect(storeMock.deleteObject).not.toHaveBeenCalled()
+  })
+
+  it('reports a calendar deleted since it was last seen as 404, not 500', async () => {
+    storeMock.discoverCalendars.mockResolvedValue([calendar()])
+    storeMock.createObject.mockResolvedValue({ uid: 'n' })
+    const app = await buildApp()
+    const create = () =>
+      app.inject({
+        method: 'POST',
+        url: `/api/calendars/${CAL_ID}/events`,
+        payload: {
+          summary: 'x',
+          description: null,
+          location: null,
+          start: '2026-03-10T15:00:00.000Z',
+          end: '2026-03-10T16:00:00.000Z',
+          allDay: false,
+          timezone: null,
+          rrule: null,
+          color: null,
+          alarms: [],
+          rdate: [],
+        },
+      })
+    expect((await create()).statusCode).toBe(201)
+
+    storeMock.discoverCalendars.mockResolvedValue([])
+    storeMock.createObject.mockRejectedValue(new Error('409 Conflict'))
+    expect((await create()).statusCode).toBe(404)
+  })
+})

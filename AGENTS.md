@@ -10,10 +10,13 @@ Verification discipline throughout: features are driven against a real
 CalDAV server with curl, not just typechecked. Automated tests
 (`npm test` / vitest, run in CI on Node 26) are mostly server-side
 (`server/src/**/*.test.ts`: mapper, recurrence, edit scopes, import/export,
-bounds, SSRF, privileges, the SQLite store, route handlers). The client's few
-cover calendar sorting and i18n; there are no component tests. None exercise
-the CalDAV server's own RRULE/ETag validation, which is still only checked by
-hand.
+bounds, SSRF, privileges, the SQLite store, route handlers). Client tests
+cover pure helpers plus the contacts view and event dialogs as mounted
+components (`// @vitest-environment happy-dom`, helpers in
+`client/src/test/mount.ts`; `@vue/test-utils` is left out on purpose, its
+formatter dependency fails `npm audit`). None exercise the CalDAV server's own
+RRULE/ETag validation, which is still only checked by hand. The server build
+uses `tsconfig.build.json` so compiled tests never reach `dist/` or the image.
 
 ## Open items
 
@@ -318,6 +321,21 @@ followed.
   floating because of this; `buildVeventComponent` now sets the `tzid`
   parameter itself.
 
+## Client layout
+
+`ContactEditor` saves to the contact it was opened for, never to the current
+selection, and the contact conflict dialog belongs to `ContactsView` because a
+reply can arrive after the pane that sent the request is gone.
+
+The two views only wire things together. Calendar: `components/calendar/`
+(`CalendarSidebar`, and `EventDialogs`, which owns the popover, edit/scope/
+conflict dialogs, drag/resize, copy/paste and their writes). Contacts:
+`components/contacts/` (`ContactSidebar`, `ContactList`, `ContactEditor`,
+`ContactDetail`) with `composables/useContactActions.ts` and
+`useContactConflict.ts`. `SidebarUser.vue` is shared. Unscoped FullCalendar and
+print CSS is in `styles/calendar.css`; rules several contacts components need
+are in `styles/contacts-shared.css`, imported by each as a scoped sheet.
+
 ## Architecture reminders
 
 - **`CalendarStore`** (`server/src/store/CalendarStore.ts`) is the seam a
@@ -497,7 +515,8 @@ pins it to that zone. Server-side range filtering still compares them as UTC.
 
 - **Search** — `GET /api/search?q=` (`server/src/routes/search.ts`),
   substring over summary/description/location, case-insensitive, capped at
-  100, sorted by start. Two backends:
+  25. Current and upcoming hits come first, soonest first, then past hits,
+  newest first. Two backends:
   - **Cache off (`DavCalendarStore`)** — the route's own `windowSweep`:
     loops `discoverCalendars` + `getEvents` over a default ±1yr/±2yr window
     (overridable via `start`/`end`). Scales with calendar count × window.
@@ -506,8 +525,8 @@ pins it to that zone. Server-side range filtering still compares them as UTC.
     calendar (`ensureFresh`), then substring-scans a per-object lowercased
     `search_text` blob (built by `ical/searchText.ts`, stored on the
     `objects` row). **Full history, no window.** Returns one hit per stored
-    object — the *series master* for a recurring event, not every
-    occurrence (unlike the sweep). Substring, not FTS5: FTS5 would silently
+    object, not every occurrence (unlike the sweep): for a recurring event the
+    next matching occurrence within two years, else the master. Substring, not FTS5: FTS5 would silently
     change matching to token-prefix. `search_text` is NULL for rows synced
     before this shipped until their next sync — those just don't match.
   - Frontend: `SearchBox.vue`, 300ms debounce, min 2 chars; sends only `q`.
@@ -686,6 +705,36 @@ Checked against Radicale 3.7.7 / Baikal 0.11.1 and re-checked on 3.8.3 / 0.13.0 
 `DELETE` refuse a calendar shared *to* you, and unsubscribe refuses one you
 own (its fallback is a plain DAV `DELETE`, which would destroy it).
 
+## Event writes: ordering, moves, permission checks
+
+- `PUT .../events/:uid` compares the request's etag with the stored object
+  before writing anything. Writes that take two objects create the new one
+  first (`createThen`) and delete it again only if the second write was
+  *definitely refused* (412, 403, other 4xx: `wasRefused`). After a timeout or
+  5xx the write may have happened and the copy may be the only one left, so it
+  stays. Because of that, a
+  stale edit leaves no stray copies.
+- Changing calendar works for every scope: `this` detaches the occurrence into
+  a standalone event (new UID, `EXDATE` on the series, `detachThisOccurrence`);
+  `thisAndFuture` creates the new series in the target calendar.
+- A "this and following" that starts at the first occurrence is the whole
+  series (`coversWholeSeries`/`applyFromFirst`). A partial-scope delete or edit
+  without `recurrenceId` is a 400; the client treats a recurring hit with no
+  `recurrenceId` (a finished series found by search) as the whole series.
+- A write answered without an ETag (Baikal rewriting an event with attendees)
+  is followed by a read to learn it.
+- `ical/iteratorGuard.ts` caps ical.js's iterator, which otherwise loops forever
+  on a rule that never matches. Import it wherever a recurrence is iterated.
+- `ICAL.helpers.updateTimezones` *moves* a registered VTIMEZONE into the
+  calendar: serialize each calendar before running it on the next.
+- An etag conflict invalidates the SQLite cache for that calendar, so the
+  reload the client then does sees the current object.
+- Event writes check writability through `writableCalendarCache.ts` (30s, only
+  writable answers are remembered; the CalDAV server still enforces its ACLs,
+  and its 403 is passed through). Delete, unsubscribe and share ownership
+  checks must **not** use it: a stale `isShared` could destroy an owner's
+  calendar.
+
 ## Calendar create / rename / delete
 
 `POST /api/calendars` (`MKCALENDAR` via `client.makeCalendar()`, collection
@@ -787,8 +836,7 @@ workers, pre-expanded occurrence caching, cache eviction.
   **keep the two in sync**. `base.css` redefines the `--color-*` /
   `--shadow-*` tokens under `:root[data-theme='dark']`, inside
   `@media screen` so printing always uses the light tokens. FullCalendar
-  follows through the `--fc-*` → token mapping in `CalendarView.vue`'s
-  unscoped `<style>`.
+  follows through the `--fc-*` → token mapping in `styles/calendar.css`.
 - **Auto-refresh** — `CalendarView.vue` calls `loadVisibleRange()` when the
   tab becomes visible again and every 5 min while visible
   (`AUTO_REFRESH_MS`). Non-forced, so `eventsStore`'s 30s `FRESH_MS` window
@@ -798,7 +846,7 @@ workers, pre-expanded occurrence caching, cache eviction.
 
 ## Views, duplicate/paste, print
 
-Client-only, mostly in `CalendarView.vue`.
+Client-only, mostly in `CalendarView.vue` and `EventDialogs.vue`.
 
 - **Agenda** (custom `listUpcoming` view) is a `type: 'list'` view whose
   `visibleRange` always starts today and runs a year out, regardless of
@@ -859,6 +907,11 @@ serves `client/dist` via `@fastify/static`, so there's no second server.
 - `docker-compose.yml` passes the server's env vars through, requires
   `SESSION_SECRET` (`openssl rand -hex 32`, decoded as raw 32-byte key
   material) and mounts a named volume at `/app/data`.
+- `docker-entrypoint.sh` starts as root only to `chown` `/app/data` (volumes
+  from older releases are root-owned), then runs the server as `node` via
+  `setpriv`. A custom `SQLITE_PATH` outside `/app/data` is not chowned.
+- `HEALTHCHECK` calls `GET /api/health` (no auth, doesn't touch the DAV
+  server). `SIGTERM`/`SIGINT` close the server, with an 8s fallback exit.
 - **Gotcha, not fixed:** the Dockerfile sets `NODE_ENV=production`, which
   makes `session.ts` mark the cookie `Secure` — a browser won't send it
   over plain HTTP, conflicting with the LAN-IP access pattern above. Any
@@ -1013,6 +1066,16 @@ hover/transition bugs. Verify effects against the raw cards on the DAV server
 rather than only the UI. Seed with throwaway contacts and restore them after.
 
 ## Security hardening
+
+- **Response headers** (`securityHeaders.ts`): a CSP allowing only same-origin
+  scripts plus hashes of the inline scripts in the built `index.html` (computed
+  at startup), `nosniff`, `Referrer-Policy`, and `no-store` on `/api`. Framing
+  is refused unless `FRAME_ANCESTORS` names the embedding origins. A CSP
+  mistake only shows in a real browser, so check the console after adding any
+  new external resource.
+- **Input shape**: repeated query parameters are rejected (`queryCheck.ts`),
+  and event/contact bodies are type-checked (`ical/validate.ts`) so bad input
+  is a 400, not a 500.
 
 From an external review of the code:
 

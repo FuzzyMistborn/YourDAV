@@ -1,4 +1,5 @@
 import ICAL from 'ical.js'
+import './iteratorGuard.js'
 import { registerEmbeddedTimezones } from './timezones.js'
 
 // Mirrors expandCalendarObject's guard: an open-ended RRULE (no UNTIL/COUNT)

@@ -10,6 +10,7 @@ import type {
 import type Database from 'better-sqlite3'
 import type { DavContext } from '../dav/context.js'
 import { computeObjectBounds } from '../ical/bounds.js'
+import { hasEnded, instantOf } from '../ical/eventTimes.js'
 import { icsToCalendarObject } from '../ical/mapper.js'
 import { expandCalendarObject } from '../ical/recurrence.js'
 import { extractSearchText } from '../ical/searchText.js'
@@ -28,6 +29,28 @@ interface CalendarRow {
   ctag: string | null
   sync_token: string | null
   last_synced_at: number | null
+}
+
+const NEXT_OCCURRENCE_WINDOW_MS = 2 * 365 * 86400000
+// Expansion drops occurrences that began before the range, so start early
+// enough to catch one that is still going on.
+const ONGOING_LOOKBACK_MS = 31 * 86400000
+
+/** The first occurrence of a series matching `needle` that is under way or still to come. */
+function nextOccurrence(
+  row: { calendar_id: string; href: string; etag: string; ics: string },
+  needle: string,
+  zone: string,
+): CalendarObject | undefined {
+  const now = Date.now()
+  const range = {
+    start: new Date(now - ONGOING_LOOKBACK_MS).toISOString(),
+    end: new Date(now + NEXT_OCCURRENCE_WINDOW_MS).toISOString(),
+  }
+  return expandCalendarObject(row.ics, row.calendar_id, row.href, row.etag, range)
+    .filter((e) => !hasEnded(e, now, zone))
+    .filter((e) => [e.summary, e.description, e.location].some((text) => text?.toLowerCase().includes(needle)))
+    .sort((a, b) => instantOf(a.start, zone) - instantOf(b.start, zone))[0]
 }
 
 interface ObjectRow {
@@ -167,6 +190,12 @@ export class SqliteCalendarStore implements CalendarStore {
     return updated
   }
 
+  invalidate(ctx: DavContext, calendarId: string): void {
+    this.db
+      .prepare('UPDATE calendars SET last_synced_at = 0 WHERE user_key = ? AND calendar_id = ?')
+      .run(deriveUserKey(ctx), calendarId)
+  }
+
   /** TTL-gated sync-if-stale. Bounds cache staleness to at most `ttlMs`. */
   private async ensureFresh(ctx: DavContext, calendarId: string): Promise<void> {
     const userKey = deriveUserKey(ctx)
@@ -274,11 +303,12 @@ export class SqliteCalendarStore implements CalendarStore {
    * Full-history substring search over the cached objects. Freshens every
    * calendar first (a cold cache pays one sync per calendar here; every
    * later search is a single indexed-free column scan), then substring-
-   * matches the lowercased `search_text` blob. Returns the series master
-   * for each hit -- not per-occurrence -- so a weekly meeting is one
-   * result, not 200. The route sorts by start and caps.
+   * matches the lowercased `search_text` blob. Returns one result per stored
+   * object, so a weekly meeting is one result, not 200: its next matching
+   * occurrence, or the series master if none is coming up. The route sorts
+   * and caps.
    */
-  async searchEvents(ctx: DavContext, query: string): Promise<CalendarObject[]> {
+  async searchEvents(ctx: DavContext, query: string, timeZone = 'utc'): Promise<CalendarObject[]> {
     const needle = query.trim().toLowerCase()
     if (!needle) return []
 
@@ -296,7 +326,9 @@ export class SqliteCalendarStore implements CalendarStore {
     const results: CalendarObject[] = []
     for (const row of rows) {
       try {
-        results.push(icsToCalendarObject(row.ics, row.calendar_id, row.href, row.etag))
+        const master = icsToCalendarObject(row.ics, row.calendar_id, row.href, row.etag)
+        const next = master.isRecurring ? nextOccurrence(row, needle, timeZone) : undefined
+        results.push(next ?? master)
       } catch {
         continue
       }
@@ -373,6 +405,10 @@ export class SqliteCalendarStore implements CalendarStore {
     etag: string,
     ics: string,
   ): void {
+    const known = this.db
+      .prepare('SELECT 1 FROM calendars WHERE user_key = ? AND calendar_id = ?')
+      .get(userKey, calendarId)
+    if (!known) return
     const bounds = computeObjectBounds(ics)
     this.db
       .prepare(

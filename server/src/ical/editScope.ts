@@ -1,5 +1,6 @@
 import type { EventFields, EventShift } from '@yourdav/shared'
 import ICAL from 'ical.js'
+import './iteratorGuard.js'
 import { buildVeventComponent } from './mapper.js'
 import { ensureTimezoneRegistered, registerEmbeddedTimezones } from './timezones.js'
 import { addTime, cloneComponent, occurrenceTime, periodsOf, setTime } from './values.js'
@@ -94,14 +95,26 @@ function periodLength(master: ICAL.Component, recurrenceId: string): ICAL.Durati
 }
 
 /**
- * Whether "this and future" from `recurrenceId` means the whole of a series
- * made of extra dates only: with no RRULE to truncate, its DTSTART can't be
- * split off.
+ * Whether "this and future" from `recurrenceId` means the whole series: it
+ * names the first occurrence, so there is nothing to leave behind. Truncating
+ * there instead would leave a series that ends before it starts.
  */
 export function coversWholeSeries(ics: string, recurrenceId: string): boolean {
-  const master = getMaster(parseCalendar(ics))
-  const start = startOf(master)
-  return !master.hasProperty('rrule') && occurrenceTime(recurrenceId, start).compare(start) === 0
+  const start = startOf(getMaster(parseCalendar(ics)))
+  return occurrenceTime(recurrenceId, start).compare(start) === 0
+}
+
+/**
+ * The all-events edit for a "this and future" from the first occurrence. The
+ * fields were read from that occurrence, so they replace any override of it.
+ */
+export function applyFromFirst(ics: string, recurrenceId: string, fields: EventFields): string {
+  const comp = parseCalendar(ics)
+  const target = occurrenceTime(recurrenceId, startOf(getMaster(comp)))
+  for (const v of comp.getAllSubcomponents('vevent')) {
+    if (getRecurrenceId(v)?.compare(target) === 0) comp.removeSubcomponent(v)
+  }
+  return applyAll(comp.toString(), fields, undefined, recurrenceId)
 }
 
 /** this-occurrence edit: replace/insert an override VEVENT with RECURRENCE-ID. */
@@ -151,6 +164,33 @@ export function applyThisOccurrence(ics: string, recurrenceId: string, fields: E
   comp.addSubcomponent(override)
   ICAL.helpers.updateTimezones(comp)
   return comp.toString()
+}
+
+/**
+ * this-occurrence edit that moves to another calendar: the occurrence leaves
+ * the series (EXDATE) and becomes a one-off event under a new UID, keeping the
+ * properties the editor doesn't manage.
+ */
+export function detachThisOccurrence(
+  ics: string,
+  recurrenceId: string,
+  fields: EventFields,
+): { updatedIcs: string; newIcs: string } {
+  const comp = parseCalendar(applyThisOccurrence(ics, recurrenceId, fields))
+  const target = occurrenceTime(recurrenceId, startOf(getMaster(comp)))
+  const single = comp.getAllSubcomponents('vevent').find((v) => getRecurrenceId(v)?.compare(target) === 0)
+  if (!single) throw new Error('Occurrence not found in series')
+  single.removeAllProperties('recurrence-id')
+  single.updatePropertyWithValue('uid', crypto.randomUUID())
+
+  const newComp = new ICAL.Component(['vcalendar', [], []])
+  newComp.updatePropertyWithValue('prodid', '-//calendar//standalone//EN')
+  newComp.updatePropertyWithValue('version', '2.0')
+  newComp.addSubcomponent(single)
+  ICAL.helpers.updateTimezones(newComp)
+  const newIcs = newComp.toString()
+
+  return { updatedIcs: deleteThisOccurrence(ics, recurrenceId), newIcs }
 }
 
 /**
@@ -422,9 +462,10 @@ export function applyThisAndFuture(
   }
 
   ICAL.helpers.updateTimezones(comp)
+  const updatedIcs = comp.toString()
   ICAL.helpers.updateTimezones(newComp)
 
-  return { updatedIcs: comp.toString(), newSeriesIcs: newComp.toString(), newUid }
+  return { updatedIcs, newSeriesIcs: newComp.toString(), newUid }
 }
 
 /** this-occurrence delete: remove any override for it and EXDATE it out of the master. */

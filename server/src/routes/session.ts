@@ -6,6 +6,7 @@ import { detectAuthMethod } from '../dav/auth.js'
 import { evictClient } from '../dav/client.js'
 import { supportsContacts, verifyCredentials } from '../dav/discovery.js'
 import { assertHostAllowed, DisallowedHostError } from '../dav/hostAllowlist.js'
+import { isString } from '../ical/validate.js'
 
 // Each login attempt makes the server do outbound requests (auth probe,
 // discovery) before it can answer, so cap how many run at once as well as
@@ -22,7 +23,7 @@ export async function sessionRoutes(app: FastifyInstance): Promise<void> {
     async (req, reply) => {
       const { username, password } = req.body ?? {}
       const serverUrl = config.davServerUrl ?? req.body?.serverUrl
-      if (!serverUrl || !username || !password) {
+      if (![serverUrl, username, password].every((v) => isString(v) && v) || !serverUrl || !username || !password) {
         return reply
           .code(400)
           .send({ error: 'bad_request', message: 'serverUrl, username and password are required' })

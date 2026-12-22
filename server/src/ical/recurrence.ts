@@ -1,5 +1,6 @@
 import type { CalendarObject, TimeRange } from '@yourdav/shared'
 import ICAL from 'ical.js'
+import { UnsatisfiableRuleError } from './iteratorGuard.js'
 import { buildCalendarObject, icalTimeToString } from './mapper.js'
 import { registerEmbeddedTimezones } from './timezones.js'
 import { periodsOf, type Period } from './values.js'
@@ -113,12 +114,23 @@ export function expandCalendarObject(
   }
 
   const results: CalendarObject[] = []
-  const iterator = masterEvent.iterator()
-  let occurrenceTime: ICAL.Time | null
+  let iterator: { next(): ICAL.Time | null } | undefined
   let guard = 0
   let skipGuard = 0
+  // A rule that can never match again ends the series instead of failing the
+  // whole calendar.
+  const nextOccurrence = (): ICAL.Time | null => {
+    try {
+      iterator ??= masterEvent.iterator()
+      return iterator.next()
+    } catch (err) {
+      if (err instanceof UnsatisfiableRuleError) return null
+      throw err
+    }
+  }
+  let occurrenceTime: ICAL.Time | null
 
-  while ((occurrenceTime = iterator.next())) {
+  while ((occurrenceTime = nextOccurrence())) {
     if (occurrenceTime.compare(rangeEnd) > 0) break
     if (occurrenceTime.compare(rangeStart) < 0) {
       if (++skipGuard >= MAX_SKIP_ITERATIONS) break

@@ -1,5 +1,6 @@
 import type { CalendarObject } from '@yourdav/shared'
 import type { FastifyInstance } from 'fastify'
+import { hasEnded, instantOf, viewerZone } from '../ical/eventTimes.js'
 import { store } from '../store/index.js'
 import { requireSession } from './requireSession.js'
 
@@ -17,6 +18,16 @@ function matches(event: CalendarObject, needle: string): boolean {
     (event.description?.toLowerCase().includes(needle) ?? false) ||
     (event.location?.toLowerCase().includes(needle) ?? false)
   )
+}
+
+/** Current and upcoming matches first, soonest first; then past ones, newest first. */
+function byRelevance(events: CalendarObject[], now: number, zone: string): CalendarObject[] {
+  const start = (e: CalendarObject): number => instantOf(e.start, zone)
+  const past = (e: CalendarObject): boolean => hasEnded(e, now, zone)
+  return [...events].sort((a, b) => {
+    if (past(a) !== past(b)) return past(a) ? 1 : -1
+    return past(a) ? start(b) - start(a) : start(a) - start(b)
+  })
 }
 
 /**
@@ -37,7 +48,7 @@ async function windowSweep(
 }
 
 export async function searchRoutes(app: FastifyInstance): Promise<void> {
-  app.get<{ Querystring: { q?: string; start?: string; end?: string } }>('/', async (req, reply) => {
+  app.get<{ Querystring: { q?: string; start?: string; end?: string; tz?: string } }>('/', async (req, reply) => {
     const dav = requireSession(req, reply)
     if (!dav) return
 
@@ -50,12 +61,13 @@ export async function searchRoutes(app: FastifyInstance): Promise<void> {
     }
 
     const needle = q.toLowerCase()
+    const zone = viewerZone(req.query.tz)
 
     // When the store maintains a text index (SqliteCalendarStore, i.e.
     // CACHE_ENABLED), use it for a genuine full-history search. Otherwise
     // fall back to the bounded per-calendar sweep.
     const unsorted = store.searchEvents
-      ? await store.searchEvents(dav, q)
+      ? await store.searchEvents(dav, q, zone)
       : await (async () => {
           const now = new Date()
           const start = req.query.start ?? new Date(now.getTime() - DEFAULT_WINDOW_PAST_DAYS * 86400000).toISOString()
@@ -63,7 +75,7 @@ export async function searchRoutes(app: FastifyInstance): Promise<void> {
           return windowSweep(dav, needle, start, end)
         })()
 
-    const results = [...unsorted].sort((a, b) => a.start.localeCompare(b.start)).slice(0, MAX_RESULTS)
+    const results = byRelevance(unsorted, Date.now(), zone).slice(0, MAX_RESULTS)
     return reply.send(results)
   })
 }

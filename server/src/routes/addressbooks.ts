@@ -30,6 +30,7 @@ import type { DavContext } from '../dav/context.js'
 import { ContactNotFoundError, EtagConflictError } from '../store/errors.js'
 import { encodeId } from '../store/idCodec.js'
 import type { RawCard } from '../store/ContactStore.js'
+import { contactShapeError, isString } from '../ical/validate.js'
 import { contactStore } from '../store/contacts.js'
 import { requireSession } from './requireSession.js'
 
@@ -43,13 +44,10 @@ function sanitizeFilename(name: string): string {
 }
 
 function validInput(body: ContactInput | undefined): string | null {
-  if (!body || typeof body !== 'object') return 'body is required'
-  if (!body.name || typeof body.name !== 'object') return 'name is required'
-  for (const k of ['emails', 'phones', 'urls', 'addresses', 'categories'] as const) {
-    if (!Array.isArray(body[k])) return `${k} must be an array`
-  }
+  const shape = contactShapeError(body)
+  if (shape || !body) return shape ?? 'body is required'
   const hasAny =
-    Object.values(body.name).some((v) => String(v).trim()) || body.org?.trim() || body.fullName?.trim()
+    Object.values(body.name).some((v) => String(v).trim()) || body.org.trim() || body.fullName?.trim()
   if (!hasAny) return 'A name or organization is required'
   if (typeof body.photo === 'string') {
     if (!/^data:image\/(jpeg|png|gif|webp);base64,/i.test(body.photo)) return 'photo must be a base64 image data URI'
@@ -123,7 +121,7 @@ export async function addressBookRoutes(app: FastifyInstance): Promise<void> {
     const dav = requireSession(req, reply)
     if (!dav) return
     const err = validInput(req.body)
-    if (err || !req.body.href || !req.body.etag) {
+    if (err || !isString(req.body.href) || !isString(req.body.etag) || !req.body.href || !req.body.etag) {
       return reply.code(400).send({ error: 'bad_request', message: err ?? 'href and etag are required' })
     }
     if (!(await writable(dav, req.params.id, reply))) return
@@ -268,9 +266,10 @@ export async function addressBookRoutes(app: FastifyInstance): Promise<void> {
     const dav = requireSession(req, reply)
     if (!dav) return
     const { href, etag, targetBookId, mode } = req.body ?? ({} as Partial<TransferContactInput>)
-    if (!href || !etag || !targetBookId || (mode !== 'move' && mode !== 'copy')) {
+    if (![href, etag, targetBookId].every((v) => isString(v) && v) || (mode !== 'move' && mode !== 'copy')) {
       return reply.code(400).send({ error: 'bad_request', message: 'href, etag, targetBookId and mode are required' })
     }
+    if (!href || !etag || !targetBookId) return
     if (mode === 'move' && targetBookId === req.params.id) {
       return reply.code(400).send({ error: 'bad_request', message: 'Choose a different address book' })
     }
