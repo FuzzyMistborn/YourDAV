@@ -190,33 +190,6 @@ that user (`node`, uid 1000) can write there. If you run with
 `cap_drop: [ALL]`, also set `user: node` (the data volume must already belong to
 uid 1000) or add back `SETUID`, `SETGID` and `CHOWN`.
 
-## Upgrading YourDAV
-
-### Security hardening release (breaking changes)
-
-No data moves, but check these before pulling the new image:
-
-- **Embedding is blocked by default.** If you show YourDAV in a frame (a Home
-  Assistant or other dashboard), set `FRAME_ANCESTORS` to that page's origin.
-  If your `docker-compose.yml` is an older copy, also add
-  `FRAME_ANCESTORS: ${FRAME_ANCESTORS:-}` under `environment:`, or the value in
-  `.env` never reaches the container.
-- **A Content-Security-Policy is now sent.** Scripts that a reverse proxy or
-  CDN injects into the page (analytics snippets, script "optimizers") are
-  blocked.
-- **The container no longer runs the server as root.** It runs as `node`
-  (uid 1000). At startup it takes ownership of `/app/data`; with a bind mount,
-  that changes the owner of the host directory. A `SQLITE_PATH` outside
-  `/app/data` must be writable by uid 1000.
-- **`cap_drop: [ALL]`** setups need `user: node` or `cap_add: [SETUID, SETGID,
-  CHOWN]`, otherwise the container exits at startup.
-- **The image has a health check** (`GET /api/health` on `PORT`). Tools that
-  restart or de-route unhealthy containers will start acting on it.
-- **The API rejects requests it used to accept** (400): repeated query
-  parameters, wrongly typed fields, repeat rules that can never occur, and a
-  "this" or "this and following" edit or delete with no `recurrenceId`. This
-  only matters if you call the API yourself.
-
 ## Upgrading from YourCal
 
 The first YourDAV release renames the project and is **a breaking change**.
