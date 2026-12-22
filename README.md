@@ -167,8 +167,8 @@ Other useful scripts:
 
 ```sh
 npm run build   # build shared, server, and client
-npm run test    # server test suite
-npm run lint    # eslint across the workspace
+npm run test    # server and client tests
+npm run lint    # oxlint (type-aware) across the workspace
 ```
 
 ## Configuration
@@ -176,6 +176,19 @@ npm run lint    # eslint across the workspace
 All server configuration is via environment variables — see
 [.env.example](./.env.example) for the full list (session secret, DAV
 host allowlist, session TTL, optional SQLite read-cache).
+
+YourDAV refuses to be shown in a frame on another site by default. To embed it
+(for example in a dashboard), set `FRAME_ANCESTORS` to the embedding origins,
+e.g. `FRAME_ANCESTORS=https://dash.example.com`. To include `'self'` as well,
+wrap the whole value in double quotes:
+`FRAME_ANCESTORS="'self' https://dash.example.com"`. The embedding page must be
+on the same site (same registrable domain) for sign-in to work inside the frame.
+
+The Docker image runs the server as an unprivileged user and reports its health
+on `GET /api/health`. If you point `SQLITE_PATH` outside `/app/data`, make sure
+that user (`node`, uid 1000) can write there. If you run with
+`cap_drop: [ALL]`, also set `user: node` (the data volume must already belong to
+uid 1000) or add back `SETUID`, `SETGID` and `CHOWN`.
 
 ## Upgrading from YourCal
 
@@ -205,13 +218,6 @@ CalDAV under `/dav.php`, not the host root, so the login form's server
 URL needs the full path with a trailing slash, e.g.
 `https://your-baikal-host/dav.php/` (omitting the trailing slash can make
 the discovery request get redirected in a way that breaks it).
-
-**Baikal: login fails with a fast `401` even with correct credentials** —
-this app authenticates with HTTP Basic auth only. If your Baikal instance
-(or a reverse proxy in front of it) is configured to require Digest auth
-(check for a `WWW-Authenticate: Digest` response header), Basic auth
-requests will be rejected outright. Configure Baikal/your reverse proxy
-to accept Basic auth instead.
 
 ## License
 

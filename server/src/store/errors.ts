@@ -9,3 +9,6 @@ export class InvalidIdError extends Error {}
 
 /** Thrown when a write targets a resource the caller doesn't have permission to modify (HTTP 403). */
 export class ForbiddenError extends Error {}
+
+/** Thrown when the server rejects a write outright (another 4xx), so it is known not to have happened. */
+export class WriteRefusedError extends Error {}

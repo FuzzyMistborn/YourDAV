@@ -8,9 +8,10 @@ import type {
   UpdateCalendarInput,
   UpdateEventInput,
 } from '@yourdav/shared'
-import type { Calendar, EventShift } from '@yourdav/shared'
+import type { Calendar, CalendarObject, EventShift } from '@yourdav/shared'
 import type { FastifyInstance, FastifyReply } from 'fastify'
 import ICAL from 'ical.js'
+import { DavAuthError } from '../dav/auth.js'
 import { assertHrefSameHost } from '../dav/hostAllowlist.js'
 import { shareCalendar, ShareFailedError } from '../dav/sharing.js'
 import type { DavContext } from '../dav/context.js'
@@ -20,12 +21,17 @@ import { splitImportIcsCapped } from '../ical/importIcs.js'
 import { DAV_WRITE_CONCURRENCY, mapConcurrent } from '../concurrency.js'
 import { config } from '../config.js'
 import { calendarObjectToIcs } from '../ical/mapper.js'
-import { eventFieldsError, timeRangeError } from '../ical/validate.js'
+import { eventFieldsError, isString, timeRangeError } from '../ical/validate.js'
 import { decodeUrlId } from '../store/idCodec.js'
-import { EtagConflictError } from '../store/errors.js'
+import { EtagConflictError, ForbiddenError, WriteRefusedError } from '../store/errors.js'
 import type { RawObject } from '../store/CalendarStore.js'
 import { store } from '../store/index.js'
 import { requireSession } from './requireSession.js'
+import { createWritableCalendarCache, type WritableCalendarCache } from './writableCalendarCache.js'
+
+function isDateString(value: unknown): boolean {
+  return isString(value) && !Number.isNaN(new Date(value).getTime())
+}
 
 function shiftFromBody(raw: unknown): EventShift | undefined {
   if (!raw || typeof raw !== 'object') return undefined
@@ -40,19 +46,19 @@ function isEditScope(scope: unknown): scope is EditScope {
 
 /**
  * Server-side gate for write routes: looks up the calendar via
- * discoverCalendars (which now does real current-user-privilege-set
- * discovery) and 403s if it's read-only. Hiding the edit UI client-side
+ * discoverCalendars (which does real current-user-privilege-set discovery,
+ * remembered briefly -- see writableCalendarCache.ts) and 403s if it's read-only. Hiding the edit UI client-side
  * isn't sufficient on its own -- same principle as the ownership checks
  * added for delete/unsubscribe/PATCH. Returns null (having already sent a
  * reply) when the write should be rejected.
  */
 async function requireWritableCalendar(
+  cache: WritableCalendarCache,
   dav: DavContext,
   calendarId: string,
   reply: FastifyReply,
 ): Promise<Calendar | null> {
-  const calendars = await store.discoverCalendars(dav)
-  const calendar = calendars.find((c) => c.id === calendarId)
+  const calendar = await cache.find(dav, calendarId, () => store.discoverCalendars(dav))
   if (!calendar) {
     reply.code(404).send({ error: 'not_found', message: 'Calendar not found' })
     return null
@@ -107,6 +113,41 @@ async function loadOwnedRawObject(
   return raw
 }
 
+/** Whether an error proves the server did not apply the write. */
+function wasRefused(err: unknown): boolean {
+  return err instanceof EtagConflictError || err instanceof ForbiddenError || err instanceof WriteRefusedError
+}
+
+/**
+ * Creates a new object, then runs the write to the original that goes with it.
+ * The new object comes first so a failure can never lose events. It is removed
+ * again only when the second write was definitely refused: after a lost reply
+ * or a server error the write may have happened, and the new object may then be
+ * the only copy of those events. A duplicate is the recoverable outcome.
+ */
+async function createThen<T>(
+  dav: DavContext,
+  calendarId: string,
+  ics: string,
+  then: () => Promise<T>,
+): Promise<{ created: CalendarObject; result: T }> {
+  const created = await store.createObject(dav, calendarId, ics)
+  try {
+    return { created, result: await then() }
+  } catch (err) {
+    if (wasRefused(err)) {
+      await store
+        .deleteObject(dav, { calendarId, uid: created.uid, href: created.href, etag: created.etag })
+        // The original error is the one worth reporting.
+        .catch(() => undefined)
+    } else {
+      // Unknown outcome: make the client's reload read both calendars afresh.
+      store.invalidate?.(dav, calendarId)
+    }
+    throw err
+  }
+}
+
 // Wide-enough default range for a "whole calendar" export when no
 // start/end is given -- broad but bounded, rather than an unbounded query
 // some CalDAV servers may not handle well.
@@ -119,6 +160,24 @@ function sanitizeFilename(name: string): string {
 }
 
 export async function calendarRoutes(app: FastifyInstance): Promise<void> {
+  const writable = createWritableCalendarCache()
+
+  // Event writes trust a recently cached "writable". When one fails, the
+  // calendar may have been deleted or unshared since: say so, not "500".
+  app.setErrorHandler(async (err, req, reply) => {
+    const id = (req.params as { id?: string } | undefined)?.id
+    const dav = id && req.method !== 'GET' ? req.session.get('dav') : undefined
+    if (dav && !(err instanceof DavAuthError)) {
+      writable.forget(dav)
+      const calendars = await store.discoverCalendars(dav).catch(() => undefined)
+      const calendar = calendars?.find((c) => c.id === id)
+      if (calendars && !calendar) return reply.code(404).send({ error: 'not_found', message: 'Calendar not found' })
+      if (calendar?.readOnly) {
+        return reply.code(403).send({ error: 'forbidden', message: 'This calendar is read-only' })
+      }
+    }
+    throw err
+  })
   app.get('/', async (req, reply) => {
     const dav = requireSession(req, reply)
     if (!dav) return
@@ -131,8 +190,11 @@ export async function calendarRoutes(app: FastifyInstance): Promise<void> {
     const dav = requireSession(req, reply)
     if (!dav) return
 
-    if (!req.body?.displayName?.trim()) {
+    if (!isString(req.body?.displayName) || !req.body.displayName.trim()) {
       return reply.code(400).send({ error: 'bad_request', message: 'displayName is required' })
+    }
+    if (req.body.color !== undefined && !isString(req.body.color)) {
+      return reply.code(400).send({ error: 'bad_request', message: 'color must be a string' })
     }
 
     const created = await store.createCalendar(dav, req.body)
@@ -143,7 +205,7 @@ export async function calendarRoutes(app: FastifyInstance): Promise<void> {
     const dav = requireSession(req, reply)
     if (!dav) return
 
-    if (!req.body?.recipient?.trim() || (req.body.permission !== 'read' && req.body.permission !== 'readwrite')) {
+    if (!isString(req.body?.recipient) || !req.body.recipient.trim() || (req.body.permission !== 'read' && req.body.permission !== 'readwrite')) {
       return reply
         .code(400)
         .send({ error: 'bad_request', message: 'recipient and a valid permission are required' })
@@ -176,8 +238,12 @@ export async function calendarRoutes(app: FastifyInstance): Promise<void> {
     const dav = requireSession(req, reply)
     if (!dav) return
 
-    if (req.body?.displayName !== undefined && !req.body.displayName.trim()) {
+    const { displayName, color } = req.body ?? {}
+    if (displayName !== undefined && (!isString(displayName) || !displayName.trim())) {
       return reply.code(400).send({ error: 'bad_request', message: 'displayName cannot be empty' })
+    }
+    if (color !== undefined && !isString(color)) {
+      return reply.code(400).send({ error: 'bad_request', message: 'color must be a string' })
     }
 
     const calendars = await store.discoverCalendars(dav)
@@ -223,6 +289,7 @@ export async function calendarRoutes(app: FastifyInstance): Promise<void> {
 
     try {
       await store.deleteCalendar(dav, req.params.id)
+      writable.forget(dav)
       return reply.code(204).send()
     } catch (err) {
       if (err instanceof ShareFailedError) {
@@ -254,6 +321,7 @@ export async function calendarRoutes(app: FastifyInstance): Promise<void> {
 
     try {
       const result = await store.unsubscribeCalendar(dav, req.params.id)
+      writable.forget(dav)
       return reply.send(result)
     } catch (err) {
       if (err instanceof ShareFailedError) {
@@ -322,7 +390,7 @@ export async function calendarRoutes(app: FastifyInstance): Promise<void> {
   app.post<{ Params: { id: string }; Body: CreateEventInput }>('/:id/events', async (req, reply) => {
     const dav = requireSession(req, reply)
     if (!dav) return
-    if (!(await requireWritableCalendar(dav, req.params.id, reply))) return
+    if (!(await requireWritableCalendar(writable, dav, req.params.id, reply))) return
 
     const fieldsError = eventFieldsError(req.body)
     if (fieldsError) {
@@ -348,7 +416,7 @@ export async function calendarRoutes(app: FastifyInstance): Promise<void> {
     async (req, reply) => {
       const dav = requireSession(req, reply)
       if (!dav) return
-      if (!(await requireWritableCalendar(dav, req.params.id, reply))) return
+      if (!(await requireWritableCalendar(writable, dav, req.params.id, reply))) return
 
       if (!req.body?.ics || typeof req.body.ics !== 'string') {
         return reply.code(400).send({ error: 'bad_request', message: 'ics is required' })
@@ -373,9 +441,9 @@ export async function calendarRoutes(app: FastifyInstance): Promise<void> {
     async (req, reply) => {
     const dav = requireSession(req, reply)
     if (!dav) return
-    if (!(await requireWritableCalendar(dav, req.params.id, reply))) return
+    if (!(await requireWritableCalendar(writable, dav, req.params.id, reply))) return
 
-    if (!req.body?.ics) {
+    if (!isString(req.body?.ics) || !req.body.ics) {
       return reply.code(400).send({ error: 'bad_request', message: 'ics is required' })
     }
 
@@ -400,6 +468,11 @@ export async function calendarRoutes(app: FastifyInstance): Promise<void> {
       }
     })
     if (skipped > 0) req.log.warn({ skipped, limit: config.maxImportEvents }, 'ICS import hit MAX_IMPORT_EVENTS; events skipped')
+    // Nothing got in: check the calendar is still there and writable.
+    if (imported === 0 && icsGroups.length > 0) {
+      writable.forget(dav)
+      if (!(await requireWritableCalendar(writable, dav, req.params.id, reply))) return
+    }
     return reply.send({ imported, total: icsGroups.length + skipped, skipped })
   })
 
@@ -408,7 +481,7 @@ export async function calendarRoutes(app: FastifyInstance): Promise<void> {
     async (req, reply) => {
       const dav = requireSession(req, reply)
       if (!dav) return
-      const calendar = await requireWritableCalendar(dav, req.params.id, reply)
+      const calendar = await requireWritableCalendar(writable, dav, req.params.id, reply)
       if (!calendar) return
 
       if (!req.body || typeof req.body.href !== 'string' || typeof req.body.etag !== 'string') {
@@ -422,68 +495,73 @@ export async function calendarRoutes(app: FastifyInstance): Promise<void> {
       }
       const calendarId = req.params.id
       const uid = req.params.uid
+      if (recurrenceId && !isDateString(recurrenceId)) {
+        return reply.code(400).send({ error: 'bad_request', message: 'recurrenceId must be a date' })
+      }
+      if (req.body.calendarId !== undefined && !isString(req.body.calendarId)) {
+        return reply.code(400).send({ error: 'bad_request', message: 'calendarId must be a string' })
+      }
 
       const fieldsError = eventFieldsError(fields)
       if (fieldsError) {
         return reply.code(400).send({ error: 'bad_request', message: fieldsError })
       }
 
+      if (scope !== 'all' && !recurrenceId) {
+        return reply.code(400).send({ error: 'bad_request', message: 'recurrenceId is required for this scope' })
+      }
+
+      const original = { calendarId, uid, href, etag }
+      const targetCalendarId = req.body.calendarId || calendarId
+      const moving = targetCalendarId !== calendarId
+
       try {
-        if (scope === 'this' || scope === 'thisAndFuture') {
-          if (!recurrenceId) {
-            return reply
-              .code(400)
-              .send({ error: 'bad_request', message: 'recurrenceId is required for this scope' })
-          }
-
-          const raw = await loadOwnedRawObject(dav, calendar, href, uid, reply)
-          if (!raw) return
-
-          if (scope === 'thisAndFuture' && editScope.coversWholeSeries(raw.ics, recurrenceId)) {
-            const newIcs = editScope.applyAll(raw.ics, fields, undefined, recurrenceId)
-            return reply.send(await store.updateObject(dav, { calendarId, uid, href, etag }, newIcs))
-          }
-
-          if (scope === 'this') {
-            const newIcs = editScope.applyThisOccurrence(raw.ics, recurrenceId, fields)
-            const updated = await store.updateObject(dav, { calendarId, uid, href, etag }, newIcs)
-            return reply.send(updated)
-          }
-
-          // Create the new (future) series before truncating the old one --
-          // if creation fails, the old series is untouched rather than
-          // silently losing every future occurrence. The reverse order risks
-          // a duplicate/orphaned new series on truncate failure instead,
-          // which is recoverable by hand; losing the future occurrences
-          // outright is not.
-          const split = editScope.applyThisAndFuture(raw.ics, recurrenceId, fields)
-          const newSeries = await store.createObject(dav, calendarId, split.newSeriesIcs)
-          const updated = await store.updateObject(dav, { calendarId, uid, href, etag }, split.updatedIcs)
-          return reply.send({ updatedSeries: updated, newSeries })
-        }
-
-        // scope === 'all'
         const raw = await loadOwnedRawObject(dav, calendar, href, uid, reply)
         if (!raw) return
-        const newIcs = editScope.applyAll(raw.ics, fields, shiftFromBody(req.body.shift), recurrenceId)
+        // Refuse a stale edit before anything is written: some edits create a
+        // second object before touching this one.
+        if (raw.etag && raw.etag !== etag) throw new EtagConflictError('Calendar object changed since it was last read')
+        if (moving && !(await requireWritableCalendar(writable, dav, targetCalendarId, reply))) return
 
-        const targetCalendarId = req.body.calendarId
-        if (targetCalendarId && targetCalendarId !== calendarId) {
+        const wholeSeries = scope === 'thisAndFuture' && editScope.coversWholeSeries(raw.ics, recurrenceId!)
+
+        if (scope === 'all' || wholeSeries) {
+          const newIcs = wholeSeries
+            ? editScope.applyFromFirst(raw.ics, recurrenceId!, fields)
+            : editScope.applyAll(raw.ics, fields, shiftFromBody(req.body.shift), recurrenceId)
+          if (!moving) return reply.send(await store.updateObject(dav, original, newIcs))
           // Moving calendars: CalDAV has no rename/move verb, so re-create the
-          // object on the target calendar and delete the original -- if the
-          // create fails, the original is untouched rather than losing the event.
-          if (!(await requireWritableCalendar(dav, targetCalendarId, reply))) return
-          const created = await store.createObject(dav, targetCalendarId, newIcs)
-          await store.deleteObject(dav, { calendarId, uid, href, etag })
+          // object on the target calendar and delete the original.
+          const { created } = await createThen(dav, targetCalendarId, newIcs, () => store.deleteObject(dav, original))
           return reply.send(created)
         }
 
-        const updated = await store.updateObject(dav, { calendarId, uid, href, etag }, newIcs)
-        return reply.send(updated)
+        if (scope === 'this' && !moving) {
+          const newIcs = editScope.applyThisOccurrence(raw.ics, recurrenceId!, fields)
+          return reply.send(await store.updateObject(dav, original, newIcs))
+        }
+
+        // The edited part of the series becomes an object of its own.
+        let updatedIcs: string
+        let newIcs: string
+        if (scope === 'this') {
+          ;({ updatedIcs, newIcs } = editScope.detachThisOccurrence(raw.ics, recurrenceId!, fields))
+        } else {
+          const split = editScope.applyThisAndFuture(raw.ics, recurrenceId!, fields)
+          ;({ updatedIcs, newSeriesIcs: newIcs } = split)
+        }
+        const { created, result } = await createThen(dav, targetCalendarId, newIcs, () =>
+          store.updateObject(dav, original, updatedIcs),
+        )
+        return reply.send({ updatedSeries: result, newSeries: created })
       } catch (err) {
         if (err instanceof EtagConflictError) {
+          // The client reloads next, and must not be handed the same stale copy.
+          store.invalidate?.(dav, calendarId)
           return reply.code(412).send({ error: 'conflict', message: err.message })
         }
+        // The write may have gone through; don't serve the old copy from cache.
+        store.invalidate?.(dav, calendarId)
         throw err
       }
     },
@@ -521,7 +599,7 @@ export async function calendarRoutes(app: FastifyInstance): Promise<void> {
     async (req, reply) => {
       const dav = requireSession(req, reply)
       if (!dav) return
-      const calendar = await requireWritableCalendar(dav, req.params.id, reply)
+      const calendar = await requireWritableCalendar(writable, dav, req.params.id, reply)
       if (!calendar) return
 
       if (!req.body || typeof req.body.href !== 'string' || typeof req.body.etag !== 'string') {
@@ -535,9 +613,16 @@ export async function calendarRoutes(app: FastifyInstance): Promise<void> {
       }
       const calendarId = req.params.id
       const uid = req.params.uid
+      if (recurrenceId && !isDateString(recurrenceId)) {
+        return reply.code(400).send({ error: 'bad_request', message: 'recurrenceId must be a date' })
+      }
+      // Never widen "this one" into "all of them".
+      if (scope !== 'all' && !recurrenceId) {
+        return reply.code(400).send({ error: 'bad_request', message: 'recurrenceId is required for this scope' })
+      }
 
       try {
-        if (scope === 'all' || !recurrenceId) {
+        if (scope === 'all') {
           if (!(await loadOwnedRawObject(dav, calendar, href, uid, reply))) return
           await store.deleteObject(dav, { calendarId, uid, href, etag })
           return reply.code(204).send()
@@ -545,18 +630,19 @@ export async function calendarRoutes(app: FastifyInstance): Promise<void> {
 
         const raw = await loadOwnedRawObject(dav, calendar, href, uid, reply)
         if (!raw) return
-        if (scope === 'thisAndFuture' && editScope.coversWholeSeries(raw.ics, recurrenceId)) {
+        if (scope === 'thisAndFuture' && editScope.coversWholeSeries(raw.ics, recurrenceId!)) {
           await store.deleteObject(dav, { calendarId, uid, href, etag })
           return reply.code(204).send()
         }
         const newIcs =
           scope === 'this'
-            ? editScope.deleteThisOccurrence(raw.ics, recurrenceId)
-            : editScope.deleteThisAndFuture(raw.ics, recurrenceId)
+            ? editScope.deleteThisOccurrence(raw.ics, recurrenceId!)
+            : editScope.deleteThisAndFuture(raw.ics, recurrenceId!)
         const updated = await store.updateObject(dav, { calendarId, uid, href, etag }, newIcs)
         return reply.send(updated)
       } catch (err) {
         if (err instanceof EtagConflictError) {
+          store.invalidate?.(dav, calendarId)
           return reply.code(412).send({ error: 'conflict', message: err.message })
         }
         throw err

@@ -48,3 +48,22 @@ describe('eventFieldsError', () => {
     )
   })
 })
+
+describe('eventFieldsError (field types)', () => {
+  it.each([
+    { rdate: undefined },
+    { rdate: ['soon'] },
+    { alarms: [{ minutesBefore: '10' }] },
+    { rrule: 'garbage' },
+    { rrule: 'FREQ=NOPE' },
+    { allDay: 'yes' },
+    { description: 5 },
+  ])('rejects %o', (bad) => {
+    expect(eventFieldsError(baseFields(bad as unknown as Partial<EventFields>))).not.toBeNull()
+  })
+
+  it('accepts a full set of optional values', () => {
+    const fields = baseFields({ rrule: 'FREQ=WEEKLY;BYDAY=TU', rdate: ['2026-04-01'], alarms: [{ minutesBefore: 0 }] })
+    expect(eventFieldsError(fields)).toBeNull()
+  })
+})

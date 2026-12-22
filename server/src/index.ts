@@ -1,3 +1,4 @@
+import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import fastifyStatic from '@fastify/static'
@@ -7,8 +8,10 @@ import { DavAuthError } from './dav/auth.js'
 import { evictClient } from './dav/client.js'
 import { DisallowedHostError } from './dav/hostAllowlist.js'
 import { originCheck } from './originCheck.js'
+import { queryCheck } from './queryCheck.js'
 import { ContactNotFoundError, ForbiddenError, InvalidIdError } from './store/errors.js'
 import { redactLogUrl } from './logRedaction.js'
+import { inlineScriptHashes, securityHeaders } from './securityHeaders.js'
 import { registerSession } from './session.js'
 import { sessionRoutes } from './routes/session.js'
 import { addressBookRoutes } from './routes/addressbooks.js'
@@ -101,7 +104,16 @@ async function main(): Promise<void> {
     reply.code(500).send({ error: 'internal_error', message: 'Internal server error' })
   })
 
+  const clientDist = path.join(__dirname, '../../client/dist')
+  const indexHtml = path.join(clientDist, 'index.html')
+  const scriptHashes = existsSync(indexHtml) ? inlineScriptHashes(readFileSync(indexHtml, 'utf8')) : []
+  app.addHook('onSend', securityHeaders(scriptHashes, config.frameAncestors))
+
+  // For container health checks: up and serving, without touching the DAV server.
+  app.get('/api/health', { logLevel: 'warn' }, async () => ({ status: 'ok' }))
+
   app.addHook('onRequest', originCheck)
+  app.addHook('preValidation', queryCheck)
 
   // .vcf imports arrive as plain text bodies.
   app.addContentTypeParser(
@@ -120,7 +132,6 @@ async function main(): Promise<void> {
   await app.register(subscriptionRoutes, { prefix: '/api/subscriptions' })
   await app.register(addressBookRoutes, { prefix: '/api/addressbooks' })
 
-  const clientDist = path.join(__dirname, '../../client/dist')
   await app.register(fastifyStatic, { root: clientDist })
   app.setNotFoundHandler((req, reply) => {
     if (req.raw.url?.startsWith('/api')) {
@@ -131,6 +142,16 @@ async function main(): Promise<void> {
   })
 
   await app.listen({ port: config.port, host: '0.0.0.0' })
+
+  // As a container's first process, Node ignores these unless it handles them.
+  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+    process.once(signal, () => {
+      app.log.info(`${signal} received, shutting down`)
+      void app.close().then(() => process.exit(0))
+      // Don't let a stalled upstream request hold the shutdown open.
+      setTimeout(() => process.exit(0), 8000).unref()
+    })
+  }
 }
 
 main().catch((err) => {

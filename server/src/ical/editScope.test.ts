@@ -6,6 +6,7 @@ import {
   applyThisOccurrence,
   deleteThisAndFuture,
   deleteThisOccurrence,
+  detachThisOccurrence,
 } from './editScope.js'
 import { calendarObjectToIcs } from './mapper.js'
 import { expandCalendarObject } from './recurrence.js'
@@ -341,5 +342,21 @@ describe('deleteThisAndFuture', () => {
     const occurrences = expand(result)
     expect(occurrences).toHaveLength(1) // only the first occurrence remains
     expect(occurrences[0].start).toBe('2026-03-10T15:00:00.000Z')
+  })
+})
+
+describe('detachThisOccurrence', () => {
+  it.each([null, 'America/New_York'])('splits one occurrence into its own event (zone %s)', (timezone) => {
+    const ics = calendarObjectToIcs('uid-detach', baseFields({ timezone }))
+    const recurrenceId = '2026-03-17T15:00:00.000Z'
+    const edited = baseFields({ timezone, summary: 'Moved', start: recurrenceId, end: '2026-03-17T15:30:00.000Z' })
+    const { updatedIcs, newIcs } = detachThisOccurrence(ics, recurrenceId, edited)
+
+    expect(expand(updatedIcs).map((o) => o.recurrenceId)).not.toContain(recurrenceId)
+    expect(expand(updatedIcs)).toHaveLength(5)
+    const [single, ...rest] = expand(newIcs)
+    expect(rest).toHaveLength(0)
+    expect(single).toMatchObject({ summary: 'Moved', start: recurrenceId, isRecurring: false })
+    expect(single!.uid).not.toBe('uid-detach')
   })
 })

@@ -81,6 +81,9 @@ export const config = {
   // rate limiting) comes from X-Forwarded-For rather than the proxy's own
   // address. Leave false when exposed directly: the header is spoofable.
   trustProxy: process.env.TRUST_PROXY === 'true',
+  // Who may show the app in a frame (CSP frame-ancestors source list), e.g.
+  // "'self' https://homeassistant.example.com" for a dashboard embed.
+  frameAncestors: process.env.FRAME_ANCESTORS?.split(/[\s,]+/).filter(Boolean).join(' ') || "'none'",
   // Max POST /api/session attempts per client IP per minute.
   loginRateLimitMax: Number(process.env.LOGIN_RATE_LIMIT_MAX ?? 10),
   cacheEnabled: process.env.CACHE_ENABLED === 'true',

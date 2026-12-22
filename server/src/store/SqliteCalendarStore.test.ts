@@ -287,3 +287,55 @@ describe('SqliteCalendarStore', () => {
     })
   })
 })
+
+describe('SqliteCalendarStore conflict recovery and search', () => {
+  async function setup(ics: string) {
+    const db = new Database(':memory:')
+    applySchema(db)
+    const fake = new FakeDavStore()
+    fake.calendars = [calendar()]
+    fake.rawObjects.set('events/a.ics', { ics, etag: '"v1"' })
+    fake.syncResult = {
+      syncToken: 't1',
+      changed: [{ uid: 'a', href: 'events/a.ics' } as CalendarObject],
+      deletedHrefs: [],
+    }
+    const store = new SqliteCalendarStore(db, fake, 60_000)
+    await store.discoverCalendars(ctx)
+    return { store, fake }
+  }
+  const range = { start: '2020-01-01T00:00:00.000Z', end: '2030-01-01T00:00:00.000Z' }
+
+  it('re-syncs on the next read after invalidate, despite the TTL', async () => {
+    const { store, fake } = await setup(calendarObjectToIcs('a', eventFields()))
+    await store.getEvents(ctx, 'cal1', range)
+    fake.rawObjects.set('events/a.ics', { ics: calendarObjectToIcs('a', eventFields({ summary: 'New' })), etag: '"v2"' })
+
+    expect((await store.getEvents(ctx, 'cal1', range))[0]!.etag).toBe('"v1"')
+    store.invalidate(ctx, 'cal1')
+    expect((await store.getEvents(ctx, 'cal1', range))[0]).toMatchObject({ etag: '"v2"', summary: 'New' })
+  })
+
+  it('returns the next occurrence of a long-running series', async () => {
+    const start = new Date(Date.now() - 400 * 86400000)
+    const end = new Date(start.getTime() + 3_600_000)
+    const fields = eventFields({ start: start.toISOString(), end: end.toISOString(), rrule: 'FREQ=DAILY' })
+    const { store } = await setup(calendarObjectToIcs('a', fields))
+
+    const [hit, ...rest] = await store.searchEvents(ctx, 'standup')
+    expect(rest).toHaveLength(0)
+    expect(Date.parse(hit!.end)).toBeGreaterThanOrEqual(Date.now())
+    expect(hit!.recurrenceId).not.toBeNull()
+  })
+
+  it('returns the occurrence happening now, not the next one', async () => {
+    const start = new Date(Date.now() - 86400000 - 600_000)
+    const end = new Date(start.getTime() + 3_600_000)
+    const fields = eventFields({ start: start.toISOString(), end: end.toISOString(), rrule: 'FREQ=DAILY' })
+    const { store } = await setup(calendarObjectToIcs('a', fields))
+
+    const [hit] = await store.searchEvents(ctx, 'standup')
+    expect(Date.parse(hit!.start)).toBeLessThan(Date.now())
+    expect(Date.parse(hit!.end)).toBeGreaterThan(Date.now())
+  })
+})

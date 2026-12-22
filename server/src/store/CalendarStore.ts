@@ -40,7 +40,12 @@ export interface CalendarStore {
    * master for a recurring event, not every occurrence); the caller sorts
    * and caps.
    */
-  searchEvents?(ctx: DavContext, query: string): Promise<CalendarObject[]>
+  searchEvents?(ctx: DavContext, query: string, timeZone: string): Promise<CalendarObject[]>
+  /**
+   * Optional, for stores that cache: the next read of this calendar must go to
+   * the server. Called after a write conflict proves the cached copy is stale.
+   */
+  invalidate?(ctx: DavContext, calendarId: string): void
   getRawObject(ctx: DavContext, href: string): Promise<RawObject>
   /**
    * Batched form of getRawObject -- one CalDAV round trip for many hrefs,

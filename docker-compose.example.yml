@@ -23,6 +23,8 @@ services:
       # Set to true behind a reverse proxy so login rate limiting uses the
       # real client IP; leave false when exposed directly.
       TRUST_PROXY: ${TRUST_PROXY:-false}
+      # Origins allowed to show the app in a frame; unset allows none.
+      FRAME_ANCESTORS: ${FRAME_ANCESTORS:-}
       # Login attempts per client IP per minute, and the timeout (ms) on any
       # single outbound request.
       LOGIN_RATE_LIMIT_MAX: ${LOGIN_RATE_LIMIT_MAX:-10}

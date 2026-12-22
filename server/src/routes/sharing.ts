@@ -9,6 +9,7 @@ import {
   ShareFailedError,
   updateSharePermission,
 } from '../dav/sharing.js'
+import { isString } from '../ical/validate.js'
 import { decodeUrlId } from '../store/idCodec.js'
 import { store } from '../store/index.js'
 import { requireSession } from './requireSession.js'
@@ -41,7 +42,7 @@ export async function sharingRoutes(app: FastifyInstance): Promise<void> {
     const dav = requireSession(req, reply)
     if (!dav) return
 
-    if (!req.body?.pathOrToken) {
+    if (!isString(req.body?.pathOrToken) || !req.body.pathOrToken) {
       return reply.code(400).send({ error: 'bad_request', message: 'pathOrToken is required' })
     }
 

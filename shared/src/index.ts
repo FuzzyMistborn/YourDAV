@@ -95,8 +95,9 @@ export interface UpdateEventInput {
   scope: EditScope
   recurrenceId: string | null // required when scope is 'this' or 'thisAndFuture'
   // Target calendar for the event. Omitted/unchanged from the current
-  // calendar for a normal edit; a different id moves the event (only
-  // supported for scope 'all' -- see routes/calendars.ts).
+  // calendar for a normal edit; a different id moves the event, or for scope
+  // 'this'/'thisAndFuture' just that part of the series -- see
+  // routes/calendars.ts.
   calendarId?: string
   // Change to a recurring event with scope 'all' (edit dialog, drag, resize):
   // the series is moved by this wall-clock delta (whole days plus
