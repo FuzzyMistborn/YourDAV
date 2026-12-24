@@ -164,9 +164,12 @@ export async function calendarRoutes(app: FastifyInstance): Promise<void> {
 
   // Event writes trust a recently cached "writable". When one fails, the
   // calendar may have been deleted or unshared since: say so, not "500".
+  // Other writes (rename, unsubscribe...) work on read-only calendars, so
+  // their errors are left alone.
   app.setErrorHandler(async (err, req, reply) => {
     const id = (req.params as { id?: string } | undefined)?.id
-    const dav = id && req.method !== 'GET' ? req.session.get('dav') : undefined
+    const eventWrite = req.method !== 'GET' && /\/:id\/(events|import)\b/.test(req.routeOptions.url ?? '')
+    const dav = id && eventWrite ? req.session.get('dav') : undefined
     if (dav && !(err instanceof DavAuthError)) {
       writable.forget(dav)
       const calendars = await store.discoverCalendars(dav).catch(() => undefined)

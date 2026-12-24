@@ -11,7 +11,8 @@ import Database from 'better-sqlite3'
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { DavContext } from '../dav/context.js'
 import { calendarObjectToIcs } from '../ical/mapper.js'
-import type { CalendarStore, ObjectRef, RawObject, RawObjectWithHref } from './CalendarStore.js'
+import type { CalendarStore, ObjectRef, OnRewrite, RawObject, RawObjectWithHref } from './CalendarStore.js'
+import { applyThisOccurrence } from '../ical/editScope.js'
 import { applySchema } from './sqlite/schema.js'
 import { SqliteCalendarStore } from './SqliteCalendarStore.js'
 
@@ -54,6 +55,8 @@ class FakeDavStore implements CalendarStore {
   rawObjects = new Map<string, RawObject>() // href -> raw
   syncResult: SyncResult = { syncToken: 'token-1', changed: [], deletedHrefs: [] }
   createObjectCalls: { calendarId: string; ics: string }[] = []
+  /** Set to act as a server that rewrites updates, answering without an ETag. */
+  rewrite?: { raw: RawObject; readable: boolean }
 
   async discoverCalendars(): Promise<Calendar[]> {
     return this.calendars
@@ -89,9 +92,11 @@ class FakeDavStore implements CalendarStore {
     this.rawObjects.set(href, { ics, etag })
     return { uid: 'created-uid', etag, href } as CalendarObject
   }
-  async updateObject(_ctx: DavContext, obj: ObjectRef, ics: string): Promise<CalendarObject> {
-    const etag = '"etag-updated"'
-    this.rawObjects.set(obj.href, { ics, etag })
+  async updateObject(_ctx: DavContext, obj: ObjectRef, ics: string, onRewrite?: OnRewrite): Promise<CalendarObject> {
+    const stored = this.rewrite?.raw ?? { ics, etag: '"etag-updated"' }
+    const { etag } = stored
+    if (this.rewrite) onRewrite?.(this.rewrite.readable ? stored : null)
+    this.rawObjects.set(obj.href, stored)
     return { uid: obj.uid, etag, href: obj.href } as CalendarObject
   }
   async deleteObject(_ctx: DavContext, obj: ObjectRef): Promise<void> {
@@ -274,11 +279,12 @@ describe('SqliteCalendarStore', () => {
       expect(results[0].start).toBe('2005-06-01T10:00:00.000Z')
     })
 
-    it('returns one result (the series master) for a recurring match', async () => {
+    it('returns one occurrence for a recurring match', async () => {
       await seed([{ uid: 'r', fields: { summary: 'Weekly Standup', rrule: 'FREQ=WEEKLY;COUNT=100' } }])
       const results = await store.searchEvents!(ctx, 'standup')
       expect(results).toHaveLength(1)
       expect(results[0].isRecurring).toBe(true)
+      expect(results[0].recurrenceId).not.toBeNull()
     })
 
     it('returns nothing for a blank query', async () => {
@@ -326,6 +332,52 @@ describe('SqliteCalendarStore conflict recovery and search', () => {
     expect(rest).toHaveLength(0)
     expect(Date.parse(hit!.end)).toBeGreaterThanOrEqual(Date.now())
     expect(hit!.recurrenceId).not.toBeNull()
+  })
+
+  // Without a recurrenceId the client edits the whole series without asking.
+  const DAY = 86400000
+  const at = (offset: number): string => new Date(Math.floor(Date.now() / DAY) * DAY + offset * DAY).toISOString()
+  const hourLong = (offset: number) => ({ start: at(offset), end: new Date(Date.parse(at(offset)) + 3_600_000).toISOString() })
+
+  it.each([
+    ['weekly', 'FREQ=WEEKLY', -70],
+    // More occurrences since the start than one expansion holds.
+    ['very old daily', 'FREQ=DAILY', -6000],
+  ])('returns the matching past occurrence of a running %s series', async (_name, rrule, first) => {
+    const series = calendarObjectToIcs('a', eventFields({ ...hourLong(first), rrule }))
+    const renamed = hourLong(-14)
+    const { store } = await setup(
+      applyThisOccurrence(series, renamed.start, eventFields({ ...renamed, summary: 'Budget review' })),
+    )
+
+    const [hit] = await store.searchEvents(ctx, 'budget')
+    expect(hit).toMatchObject({ summary: 'Budget review', recurrenceId: renamed.start })
+  })
+
+  it.each([
+    ['starts more than two years out', 'FREQ=WEEKLY', 1000, 1000],
+    ['has finished', 'FREQ=DAILY;COUNT=3', -100, -98],
+  ])('returns a real occurrence of a series that %s', async (_name, rrule, first, expected) => {
+    const { store } = await setup(calendarObjectToIcs('a', eventFields({ ...hourLong(first), rrule })))
+
+    const [hit] = await store.searchEvents(ctx, 'standup')
+    expect(hit!.recurrenceId).toBe(at(expected))
+  })
+
+  it.each([
+    ['caches the copy the server kept', true],
+    ['drops the cached copy when it cannot be read', false],
+  ])('after a write the server rewrote, %s', async (_name, readable) => {
+    const { store, fake } = await setup(calendarObjectToIcs('a', eventFields()))
+    await store.getEvents(ctx, 'cal1', range)
+    const rewritten = { ics: calendarObjectToIcs('a', eventFields({ summary: 'Rewritten' })), etag: '"v2"' }
+    fake.rewrite = { raw: rewritten, readable }
+
+    const ref = { calendarId: 'cal1', uid: 'a', href: 'events/a.ics', etag: '"v1"' }
+    await store.updateObject(ctx, ref, calendarObjectToIcs('a', eventFields({ summary: 'Sent' })))
+
+    expect(await store.getRawObject(ctx, 'events/a.ics')).toEqual(rewritten)
+    expect((await store.getEvents(ctx, 'cal1', range))[0]).toMatchObject({ summary: 'Rewritten', etag: '"v2"' })
   })
 
   it('returns the occurrence happening now, not the next one', async () => {

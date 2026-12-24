@@ -526,7 +526,7 @@ pins it to that zone. Server-side range filtering still compares them as UTC.
     `search_text` blob (built by `ical/searchText.ts`, stored on the
     `objects` row). **Full history, no window.** Returns one hit per stored
     object, not every occurrence (unlike the sweep): for a recurring event the
-    next matching occurrence within two years, else the master. Substring, not FTS5: FTS5 would silently
+    next matching occurrence, else the latest past one. Substring, not FTS5: FTS5 would silently
     change matching to token-prefix. `search_text` is NULL for rows synced
     before this shipped until their next sync — those just don't match.
   - Frontend: `SearchBox.vue`, 300ms debounce, min 2 chars; sends only `q`.
@@ -719,10 +719,13 @@ own (its fallback is a plain DAV `DELETE`, which would destroy it).
   `thisAndFuture` creates the new series in the target calendar.
 - A "this and following" that starts at the first occurrence is the whole
   series (`coversWholeSeries`/`applyFromFirst`). A partial-scope delete or edit
-  without `recurrenceId` is a 400; the client treats a recurring hit with no
-  `recurrenceId` (a finished series found by search) as the whole series.
+  without `recurrenceId` is a 400. The client treats a recurring object with no
+  `recurrenceId` as the whole series and doesn't ask, so cached search must
+  return a real occurrence whenever the series has one (`searchOccurrence`).
+  "First occurrence" means the first not excluded (`EXDATE`).
 - A write answered without an ETag (Baikal rewriting an event with attendees)
-  is followed by a read to learn it.
+  is followed by a read to learn it. The store hands that copy to `onRewrite`
+  so the SQLite cache never pairs the new ETag with the ICS that was sent.
 - `ical/iteratorGuard.ts` caps ical.js's iterator, which otherwise loops forever
   on a rule that never matches. Import it wherever a recurrence is iterated.
 - `ICAL.helpers.updateTimezones` *moves* a registered VTIMEZONE into the

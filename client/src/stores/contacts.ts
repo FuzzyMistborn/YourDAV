@@ -145,6 +145,11 @@ export const useContactsStore = defineStore('contacts', () => {
     return booksById.value.get(contact.addressBookId)
   }
 
+  /** A contact in any loaded book, not just the ones on screen. */
+  function findContact(bookId: string, id: string): Contact | undefined {
+    return contactsByBook.value[bookId]?.find((c) => c.id === id)
+  }
+
   function isReadOnly(contact: Contact): boolean {
     return bookOf(contact)?.readOnly ?? true
   }
@@ -504,6 +509,7 @@ export const useContactsStore = defineStore('contacts', () => {
     error,
     bookOf,
     isReadOnly,
+    findContact,
     loadAddressBooks,
     selectAddressBook,
     loadContacts,

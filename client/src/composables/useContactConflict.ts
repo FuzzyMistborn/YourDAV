@@ -27,7 +27,8 @@ export function useContactConflict(closeSession: (session: number) => void) {
 
   async function openConflict(conflict: PendingConflict): Promise<void> {
     await contactsStore.loadContacts(conflict.contact.addressBookId, true)
-    serverContact.value = contactsStore.contacts.find((c) => c.id === conflict.contact.id) ?? null
+    // Its own book may no longer be the one on screen.
+    serverContact.value = contactsStore.findContact(conflict.contact.addressBookId, conflict.contact.id) ?? null
     pendingConflict.value = conflict
   }
 
