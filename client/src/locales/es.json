@@ -448,7 +448,16 @@
   "search": {
     "noMatches": "No hay coincidencias",
     "placeholder": "Buscar eventos…",
-    "searching": "Buscando…"
+    "searching": "Buscando…",
+    "filters": "Filtros de búsqueda",
+    "from": "Desde",
+    "to": "Hasta",
+    "calendars": "Calendarios",
+    "clearFilters": "Borrar filtros",
+    "badRange": "La fecha inicial es posterior a la final.",
+    "failed": "La búsqueda ha fallado.",
+    "feedFailed": "No se pudo buscar en {name}.",
+    "feedDates": "Las suscripciones solo se buscaron del {from} al {to}."
   },
   "settings": {
     "addressFormat": "Formato de dirección",

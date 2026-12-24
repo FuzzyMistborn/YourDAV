@@ -128,6 +128,27 @@ export interface SyncResult {
   deletedHrefs: string[]
 }
 
+export interface SearchRequest {
+  q: string
+  /** The viewer's time zone, which decides what counts as upcoming and which day is which. */
+  tz?: string
+  /** Inclusive calendar dates, YYYY-MM-DD. */
+  from?: string
+  to?: string
+  /** Only these calendars; all of them when absent. */
+  calendarIds?: string[]
+  /** The subscriptions to search too, under the ids the results should carry. */
+  subscriptions?: { id: string; url: string }[]
+}
+
+export interface SearchResponse {
+  results: CalendarObject[]
+  /** Ids of subscriptions that couldn't be searched. */
+  failed: string[]
+  /** The dates subscriptions were searched over, when the picked range was too long to cover. */
+  feedDates?: { from: string; to: string }
+}
+
 export interface SessionInfo {
   serverUrl: string
   username: string

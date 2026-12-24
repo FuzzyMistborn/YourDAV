@@ -448,7 +448,16 @@
   "search": {
     "noMatches": "No matches",
     "placeholder": "Search events…",
-    "searching": "Searching…"
+    "searching": "Searching…",
+    "filters": "Search filters",
+    "from": "From",
+    "to": "To",
+    "calendars": "Calendars",
+    "clearFilters": "Clear filters",
+    "badRange": "The start date is after the end date.",
+    "failed": "Search failed.",
+    "feedFailed": "Couldn’t search {name}.",
+    "feedDates": "Subscriptions searched from {from} to {to} only."
   },
   "settings": {
     "addressFormat": "Address format",

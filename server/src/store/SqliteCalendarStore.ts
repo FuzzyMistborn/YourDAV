@@ -10,11 +10,11 @@ import type {
 import type Database from 'better-sqlite3'
 import type { DavContext } from '../dav/context.js'
 import { computeObjectBounds } from '../ical/bounds.js'
-import { hasEnded, instantOf } from '../ical/eventTimes.js'
+import { type DateFilter, hasEnded, instantOf, onDates } from '../ical/eventTimes.js'
 import { icsToCalendarObject } from '../ical/mapper.js'
 import { expandCalendarObject } from '../ical/recurrence.js'
 import { extractSearchText } from '../ical/searchText.js'
-import type { CalendarStore, ObjectRef, RawObject, RawObjectWithHref } from './CalendarStore.js'
+import type { CalendarStore, ObjectRef, RawObject, RawObjectWithHref, SearchFilter } from './CalendarStore.js'
 import { deriveUserKey } from './sqlite/userKey.js'
 
 interface CalendarRow {
@@ -44,12 +44,16 @@ const ALL_TIME = { start: '0001-01-01T00:00:00.000Z', end: '2200-01-01T00:00:00.
  * under way or to come, else the latest past one. It must be a real occurrence
  * if the series has any, even when none matches: a result without a
  * recurrenceId is edited and deleted as the whole series, unasked.
+ *
+ * With `dates`, only a matching occurrence on those dates will do, and null
+ * says there is none.
  */
 function searchOccurrence(
   row: { calendar_id: string; href: string; etag: string; ics: string },
   needle: string,
   zone: string,
-): CalendarObject | undefined {
+  dates?: DateFilter,
+): CalendarObject | null | undefined {
   const now = Date.now()
   const expand = (range: TimeRange): CalendarObject[] =>
     expandCalendarObject(row.ics, row.calendar_id, row.href, row.etag, range)
@@ -58,6 +62,20 @@ function searchOccurrence(
     [e.summary, e.description, e.location].some((text) => text?.toLowerCase().includes(needle))
   const upcoming = (list: CalendarObject[]): CalendarObject | undefined =>
     list.filter((e) => !hasEnded(e, now, zone)).sort(byStart)[0]
+
+  if (dates) {
+    const first = dates.from ? Date.parse(dates.from) - ONGOING_LOOKBACK_MS : Date.parse(ALL_TIME.start)
+    const last = dates.to ? Date.parse(dates.to) + 2 * 86400000 : Date.parse(ALL_TIME.end)
+    const between = (start: number, end: number): CalendarObject[] =>
+      expand({ start: new Date(start).toISOString(), end: new Date(end).toISOString() })
+    // As below, a long dense series outruns the expansion cap, so the years up
+    // to today (or `to`, if earlier) are expanded on their own too.
+    const recent = Math.max(first, Math.min(last, now) - NEXT_OCCURRENCE_WINDOW_MS)
+    const found = [...between(first, last), ...between(recent, Math.min(last, now + NEXT_OCCURRENCE_WINDOW_MS))]
+      .filter((e) => onDates(e, dates, zone) && matches(e))
+      .sort(byStart)
+    return upcoming(found) ?? found.at(-1) ?? null
+  }
 
   const near = expand({
     start: new Date(now - ONGOING_LOOKBACK_MS).toISOString(),
@@ -328,11 +346,17 @@ export class SqliteCalendarStore implements CalendarStore {
    * object, so a weekly meeting is one result, not 200: see searchOccurrence.
    * The route sorts and caps.
    */
-  async searchEvents(ctx: DavContext, query: string, timeZone = 'utc'): Promise<CalendarObject[]> {
+  async searchEvents(
+    ctx: DavContext,
+    query: string,
+    timeZone = 'utc',
+    filter: SearchFilter = {},
+  ): Promise<CalendarObject[]> {
     const needle = query.trim().toLowerCase()
     if (!needle) return []
 
-    const calendars = await this.discoverCalendars(ctx)
+    const wanted = filter.calendarIds && new Set(filter.calendarIds)
+    const calendars = (await this.discoverCalendars(ctx)).filter((c) => !wanted || wanted.has(c.id))
     await Promise.all(calendars.map((cal) => this.ensureFresh(ctx, cal.id)))
 
     const userKey = deriveUserKey(ctx)
@@ -343,11 +367,14 @@ export class SqliteCalendarStore implements CalendarStore {
       )
       .all(userKey, needle)
 
+    const { dates } = filter
     const results: CalendarObject[] = []
     for (const row of rows) {
+      if (wanted && !wanted.has(row.calendar_id)) continue
       try {
         const master = icsToCalendarObject(row.ics, row.calendar_id, row.href, row.etag)
-        const occurrence = master.isRecurring ? searchOccurrence(row, needle, timeZone) : undefined
+        const occurrence = master.isRecurring ? searchOccurrence(row, needle, timeZone, dates) : undefined
+        if (occurrence === null || (!occurrence && dates && !onDates(master, dates, timeZone))) continue
         // A series with every occurrence excluded has only its master.
         results.push(occurrence ?? master)
       } catch {

@@ -19,7 +19,7 @@ earlier release.
   conditions, plus this/this-and-future/all edit and delete scopes
 - Real IANA timezone support (read and write), including across
   DST transitions
-- Search across all calendars
+- Search across all calendars and subscriptions, filtered by date and calendar
 - ICS file import
 - WebCal/ICS URL subscriptions (read-only)
 - Calendar sharing between users on the same CalDAV server (Radicale

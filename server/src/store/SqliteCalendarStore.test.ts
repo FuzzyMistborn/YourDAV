@@ -287,6 +287,28 @@ describe('SqliteCalendarStore', () => {
       expect(results[0].recurrenceId).not.toBeNull()
     })
 
+    it('narrows by calendar and by date, picking an occurrence on those dates', async () => {
+      await seed([
+        { uid: 'r', fields: { summary: 'Weekly Standup', rrule: 'FREQ=WEEKLY', start: '2020-01-06T10:00:00.000Z', end: '2020-01-06T10:30:00.000Z' } },
+        { uid: 'old', fields: { summary: 'Standup', start: '2005-06-01T10:00:00.000Z', end: '2005-06-01T10:30:00.000Z' } },
+      ])
+      const dates = { from: '2021-03-01', to: '2021-03-07' }
+      const found = await store.searchEvents!(ctx, 'standup', 'utc', { dates })
+      expect(found.map((e) => [e.uid, e.start])).toEqual([['r', '2021-03-01T10:00:00.000Z']])
+      expect(await store.searchEvents!(ctx, 'standup', 'utc', { dates: { to: '2005-12-31' } })).toMatchObject([{ uid: 'old' }])
+      expect(await store.searchEvents!(ctx, 'standup', 'utc', { calendarIds: ['other'] })).toEqual([])
+    })
+
+    it('finds the recent occurrences of a long dense series when only dates narrow it', async () => {
+      await seed([
+        { uid: 'd', fields: { summary: 'Standup', rrule: 'FREQ=DAILY', start: '2005-01-01T10:00:00.000Z', end: '2005-01-01T10:30:00.000Z' } },
+      ])
+      const past = await store.searchEvents!(ctx, 'standup', 'utc', { dates: { to: '2025-06-30' } })
+      expect(past[0]!.start).toBe('2025-06-30T10:00:00.000Z')
+      const current = await store.searchEvents!(ctx, 'standup', 'utc', { dates: { from: '2005-01-01' } })
+      expect(current[0]!.start >= new Date(Date.now() - 86400000).toISOString()).toBe(true)
+    })
+
     it('returns nothing for a blank query', async () => {
       await seed([{ uid: 'a', fields: { summary: 'Standup' } }])
       expect(await store.searchEvents!(ctx, '   ')).toEqual([])

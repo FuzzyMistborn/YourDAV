@@ -1,52 +1,15 @@
-import type { CalendarObject } from '@yourdav/shared'
 import type { FastifyInstance } from 'fastify'
 import { readSubscriptionsProp, SettingsUnsupportedError, writeSubscriptionsProp } from '../dav/userSettings.js'
 import { holidayCountries, isHolidayUrl, isKnownHolidayUrl } from '../ical/holidays.js'
-import { fetchSubscriptionEvents, fetchSubscriptionMetadata } from '../ical/subscription.js'
+import { fetchSubscriptionMetadata } from '../ical/subscription.js'
+import { cachedSubscriptionEvents, clearSubscriptionCache, withFetchSlot } from '../ical/subscriptionCache.js'
 import { requireSession } from './requireSession.js'
-
-// A feed is re-fetched and re-expanded on every view change, and the URL is
-// user-supplied, so repeated identical requests are cached briefly (and
-// concurrent ones share a single fetch) rather than each hitting the remote
-// server and the recurrence expander.
-const CACHE_TTL_MS = 60_000
-// A feed's REFRESH-INTERVAL (RFC 7986) lengthens that, up to this much.
-const MAX_CACHE_TTL_MS = 60 * 60_000
-const CACHE_MAX_ENTRIES = 100
-const cache = new Map<string, { expires: number; events: Promise<CalendarObject[]> }>()
-
-// Concurrent uncached fetches allowed per CalDAV account. The client asks for
-// every enabled subscription at once, so the excess waits its turn; only a
-// queue far beyond what one account's list can produce is refused.
-const MAX_CONCURRENT_PER_USER = 4
-const MAX_QUEUED_PER_USER = 200
-const fetchQueues = new Map<string, { active: number; waiting: (() => void)[] }>()
-
-/** Runs `task` once the account has a free fetch slot; null if its queue is full. */
-function withFetchSlot<T>(userKey: string, task: () => Promise<T>): Promise<T> | null {
-  const queue = fetchQueues.get(userKey) ?? { active: 0, waiting: [] }
-  fetchQueues.set(userKey, queue)
-  let slot = Promise.resolve()
-  if (queue.active < MAX_CONCURRENT_PER_USER) queue.active++
-  else if (queue.waiting.length < MAX_QUEUED_PER_USER) slot = new Promise((resolve) => queue.waiting.push(resolve))
-  else return null
-  return slot.then(task).finally(() => {
-    // Hand the slot straight to the next waiter, if there is one.
-    const next = queue.waiting.shift()
-    if (next) next()
-    else if (--queue.active === 0) fetchQueues.delete(userKey)
-  })
-}
 
 // Bounds the recurrence expansion a single request can demand; comfortably
 // above the widest view the client asks for (year view plus padding).
 const MAX_RANGE_MS = 800 * 24 * 60 * 60 * 1000
 
-/** Test hook: forget every cached feed and fetch queue. */
-export function clearSubscriptionCache(): void {
-  cache.clear()
-  fetchQueues.clear()
-}
+export { clearSubscriptionCache }
 
 const MAX_SUBSCRIPTIONS = 100
 const COLOR_RE = /^#[0-9a-fA-F]{3,8}$/
@@ -59,7 +22,7 @@ interface StoredSubscription {
 }
 
 /** Why `url` can't be fetched as a feed, or null. Only a protocol sanity check: the fetch guards the rest. */
-function feedUrlError(url: string): string | null {
+export function feedUrlError(url: string): string | null {
   // fetchSubscriptionEvents normalizes internally (webcal://, Google embed links).
   let parsed: URL
   try {
@@ -190,44 +153,13 @@ export async function subscriptionRoutes(app: FastifyInstance): Promise<void> {
     const urlError = feedUrlError(url)
     if (urlError) return reply.code(400).send({ error: 'bad_request', message: urlError })
 
-    const now = Date.now()
-    for (const [key, entry] of cache) {
-      if (entry.expires <= now) cache.delete(key)
-    }
-    const cacheKey = JSON.stringify([url, start, end])
-    let cached = cache.get(cacheKey)
-    if (!cached) {
-      let refreshMs = 0
-      const fetchFeed = () =>
-        fetchSubscriptionEvents(url, { start, end }, (metadata) => {
-          refreshMs = (metadata.refreshSeconds ?? 0) * 1000
-        })
-      // Holiday calendars are generated locally (no network), so they neither
-      // count toward nor wait on the per-account fetch cap.
-      const events = isHolidayUrl(url) ? fetchFeed() : withFetchSlot(`${dav.baseUrl}\n${dav.username}`, fetchFeed)
-      if (!events) {
-        return reply.code(429).send({ error: 'too_many_requests', message: 'Too many subscription requests in progress' })
-      }
-      // The TTL starts when the fetch finishes, so time spent queued can't
-      // expire an entry that later requests should still be sharing.
-      const entry = { expires: Infinity, events }
-      cached = entry
-      cache.set(cacheKey, entry)
-      void events.then(
-        () => {
-          entry.expires = Date.now() + Math.min(Math.max(refreshMs, CACHE_TTL_MS), MAX_CACHE_TTL_MS)
-        },
-        () => {},
-      )
-      // Failures aren't worth caching.
-      events.catch(() => {
-        if (cache.get(cacheKey) === cached) cache.delete(cacheKey)
-      })
-      if (cache.size > CACHE_MAX_ENTRIES) cache.delete(cache.keys().next().value!)
+    const events = cachedSubscriptionEvents(`${dav.baseUrl}\n${dav.username}`, url, { start, end })
+    if (!events) {
+      return reply.code(429).send({ error: 'too_many_requests', message: 'Too many subscription requests in progress' })
     }
 
     try {
-      return reply.send(await cached.events)
+      return reply.send(await events)
     } catch (err) {
       req.log.warn({ err }, 'Failed to fetch subscription feed')
       return reply.code(502).send({ error: 'bad_gateway', message: 'Could not fetch or parse the subscription feed' })

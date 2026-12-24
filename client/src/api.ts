@@ -17,6 +17,8 @@ import type {
   OwnedShare,
   PendingShare,
   RenameGroupResult,
+  SearchRequest,
+  SearchResponse,
   SessionInfo,
   ShareCalendarInput,
   ShareCalendarResult,
@@ -159,11 +161,11 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ ics }),
     }),
-  // The zone decides which of today's events still count as upcoming.
-  search: (q: string) =>
-    requestEvents(
-      `/search?q=${encodeURIComponent(q)}&tz=${encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone)}`,
-    ),
+  search: async (query: Omit<SearchRequest, 'tz'>): Promise<SearchResponse> => {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone
+    const response = await request<SearchResponse>('/search', { method: 'POST', body: JSON.stringify({ ...query, tz }) })
+    return { ...response, results: response.results.map(localizeFloating) }
+  },
   importIcs: (calendarId: string, ics: string) =>
     request<{ imported: number; total: number; skipped: number }>(`/calendars/${calendarId}/import`, {
       method: 'POST',
