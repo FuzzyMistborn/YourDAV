@@ -22,6 +22,7 @@ earlier release.
 - Search across all calendars
 - ICS file import
 - WebCal/ICS URL subscriptions (read-only)
+- Quick add: type "Lunch Friday 12pm" (English, French, Spanish)
 - Calendar sharing between users on the same CalDAV server (Radicale
   sharing API and Baikal `cs:share`, with an in-app accept flow)
 - Contacts (CardDAV): multiple address books (create and delete) with a

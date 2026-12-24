@@ -566,5 +566,10 @@
     "thu": "Je",
     "fri": "Ve",
     "sat": "Sa"
+  },
+  "quickAdd": {
+    "label": "Ajout rapide",
+    "placeholder": "Déjeuner vendredi à 12h",
+    "failed": "Impossible de charger l’ajout rapide. Rechargez la page et réessayez."
   }
 }

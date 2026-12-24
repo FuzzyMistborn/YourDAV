@@ -4,6 +4,7 @@ import { DateTime } from 'luxon'
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import { t, weekdayAbbrev, weekdayName } from '../i18n.js'
 import { sortCalendars } from '../lib/calendarSort.js'
+import { newEventZone } from '../lib/defaultZone.js'
 import { reminderPresets } from '../lib/reminders.js'
 import { useSessionStore } from '../stores/session.js'
 import { useSettingsStore } from '../stores/settings.js'
@@ -19,6 +20,7 @@ const props = defineProps<{
   initialStart?: string
   initialEnd?: string
   initialAllDay?: boolean
+  initialSummary?: string
   // When creating (event === null), pre-fill the content fields (title,
   // notes, recurrence, reminders, ...) from this event -- used by
   // "Duplicate" / paste. The title is prefixed with "Copy of ".
@@ -201,15 +203,11 @@ const initialEndIso = props.event?.end ?? props.initialEnd ?? source?.end ?? ini
 // Intl.supportedValuesOf('timeZone') returns every IANA zone name the
 // runtime knows -- no separate timezone-data dependency needed client-side.
 const TIMEZONES = Intl.supportedValuesOf('timeZone')
-// The server's DEFAULT_TIMEZONE (see config.ts), when set and a zone name
-// this runtime actually recognizes, takes priority over the browser's own
-// auto-detected zone for a *new* event -- useful for a shared/kiosk
-// instance where "wherever this browser happens to be" isn't the zone
-// events should default to.
-const serverDefaultZone = session.info?.defaultTimezone
-const configuredDefaultZone =
-  serverDefaultZone && (TIMEZONES as string[]).includes(serverDefaultZone) ? serverDefaultZone : null
-const browserZone = configuredDefaultZone ?? DateTime.local().zoneName
+// The server's DEFAULT_TIMEZONE (see config.ts) takes priority over the
+// browser's own zone for a *new* event -- useful for a shared/kiosk instance
+// where "wherever this browser happens to be" isn't the zone events should
+// default to.
+const browserZone = newEventZone(session.info?.defaultTimezone)
 
 // The zone every initial date/time field below is read in -- must match
 // what the Time zone select ends up labeled with (form.timezone), or the
@@ -239,7 +237,11 @@ const parsedRepeat = parseRepeat(source?.rrule ?? null, defaultUntil, defaultWee
 
 const form = reactive({
   calendarId: props.event?.calendarId ?? props.template?.calendarId ?? props.defaultCalendarId,
-  summary: props.event ? props.event.summary : props.template ? t('event.copyOf', { summary: props.template.summary }) : '',
+  summary: props.event
+    ? props.event.summary
+    : props.template
+      ? t('event.copyOf', { summary: props.template.summary })
+      : (props.initialSummary ?? ''),
   description: source?.description ?? '',
   location: source?.location ?? '',
   allDay: initialAllDay,

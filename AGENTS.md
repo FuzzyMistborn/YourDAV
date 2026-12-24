@@ -570,6 +570,11 @@ pins it to that zone. Server-side range filtering still compares them as UTC.
   persistence, color, toggle and removal come from the subscription list.
   Country level only -- no regions/states. The server otherwise just proxies each URL per request. Events merge into `CalendarView.vue` with
   `editable: false`.
+- **Quick add** -- `client/src/lib/quickAdd.ts` (`chrono-node`, loaded on
+  first focus) turns "Lunch Friday 12pm" into a title and times, which open
+  the create dialog; nothing is saved without it. Times are wall clock in the
+  new-event zone (`lib/defaultZone.ts`), not the browser's. No Basque parser
+  (falls back to English); locations and repeat rules aren't read.
 
 ## Calendar sharing
 
