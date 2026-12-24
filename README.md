@@ -20,8 +20,9 @@ earlier release.
 - Real IANA timezone support (read and write), including across
   DST transitions
 - Search across all calendars and subscriptions, filtered by date and calendar
-- ICS file import
+- ICS file import with a preview that leaves out events already in the calendar
 - WebCal/ICS URL subscriptions (read-only)
+- Quick add: type "Lunch Friday 12pm" (English, French, Spanish)
 - Calendar sharing between users on the same CalDAV server (Radicale
   sharing API and Baikal `cs:share`, with an in-app accept flow)
 - Contacts (CardDAV): multiple address books (create and delete) with a

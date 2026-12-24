@@ -44,13 +44,24 @@ describe('splitImportIcs', () => {
     expect((seriesGroup.match(/BEGIN:VEVENT/g) ?? []).length).toBe(2)
   })
 
-  it('assigns every imported event a fresh UID, distinct from the source UID', () => {
-    const ics = vcalendar(vevent('original-uid'))
-    const [group] = splitImportIcs(ics)
-    const comp = new ICAL.Component(ICAL.parse(group))
-    const uid = comp.getFirstSubcomponent('vevent')!.getFirstPropertyValue('uid') as string
-    expect(uid).not.toBe('original-uid')
-    expect(uid).toMatch(/^[0-9a-f-]{36}$/)
+  it('keeps the UID from the file, so a later import can recognise the event', () => {
+    const [group] = splitImportIcsCapped(vcalendar(vevent('original-uid'))).groups
+    const comp = new ICAL.Component(ICAL.parse(group!.ics))
+    expect(comp.getFirstSubcomponent('vevent')!.getFirstPropertyValue('uid')).toBe('original-uid')
+    expect(group!.uid).toBe('original-uid')
+  })
+
+  it('writes the master ahead of an override that came before it in the file', () => {
+    const file = vcalendar(vevent('s', [], '20260317T150000Z'), vevent('s', ['RRULE:FREQ=WEEKLY;COUNT=3']))
+    const [group] = splitImportIcs(file)
+    expect(group!.indexOf('RRULE')).toBeLessThan(group!.indexOf('RECURRENCE-ID'))
+  })
+
+  it('derives a stable UID from the content of an event without one', () => {
+    const bare = vevent('x').replace('UID:x\r\n', '')
+    const uids = () => splitImportIcsCapped(vcalendar(bare, bare.replace('Standup', 'Other'), bare)).groups.map((g) => g.uid)
+    expect(uids()).toEqual(uids())
+    expect(new Set(uids()).size).toBe(3)
   })
 
   it('carries along a referenced VTIMEZONE so a TZID stays resolvable', () => {

@@ -79,6 +79,9 @@ class FakeDavStore implements CalendarStore {
     if (!raw) throw new Error(`no raw object for ${href}`)
     return raw
   }
+  async listRawObjects(): Promise<RawObjectWithHref[]> {
+    return [...this.rawObjects].map(([href, raw]) => ({ href, ...raw }))
+  }
   async getRawObjects(_ctx: DavContext, hrefs: string[]): Promise<RawObjectWithHref[]> {
     return hrefs.map((href) => ({ href, ...this.rawObjects.get(href)! }))
   }

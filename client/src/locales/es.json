@@ -295,7 +295,16 @@
     "result": "Se ha importado {imported} de {total} evento. | Se han importado {imported} de {total} eventos.",
     "skipped": "{skipped} superaron el límite de importación del servidor y se omitieron.",
     "submit": "Importar",
-    "title": "Importar eventos"
+    "title": "Importar eventos",
+    "reading": "Leyendo el archivo…",
+    "summary": "{selected} de {total} seleccionados",
+    "inCalendar": "Ya está en el calendario",
+    "inFile": "Repetido en el archivo",
+    "selectAll": "Seleccionar todo",
+    "overLimit": "{skipped} superan el límite de importación del servidor y no se pueden importar.",
+    "submitCount": "Importar {n} evento | Importar {n} eventos",
+    "duplicates": "Se omitió {n} duplicado. | Se omitieron {n} duplicados.",
+    "previewFailed": "No se pudo leer el archivo."
   },
   "labels": {
     "chooseImage": "Elige un archivo de imagen",
@@ -575,5 +584,10 @@
     "thu": "Ju",
     "fri": "Vi",
     "sat": "Sá"
+  },
+  "quickAdd": {
+    "label": "Añadir rápido",
+    "placeholder": "Comida el viernes a las 12:00",
+    "failed": "No se pudo cargar el añadido rápido. Recarga la página e inténtalo de nuevo."
   }
 }

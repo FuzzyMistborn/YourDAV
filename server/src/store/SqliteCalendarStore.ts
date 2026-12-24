@@ -384,6 +384,11 @@ export class SqliteCalendarStore implements CalendarStore {
     return results
   }
 
+  // Not from the cache: duplicate detection must see what is there now.
+  listRawObjects(ctx: DavContext, calendarId: string): Promise<RawObjectWithHref[]> {
+    return this.dav.listRawObjects(ctx, calendarId)
+  }
+
   async getRawObject(ctx: DavContext, href: string): Promise<RawObject> {
     const userKey = deriveUserKey(ctx)
     const row = this.db

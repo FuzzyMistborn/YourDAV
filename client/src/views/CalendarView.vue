@@ -21,6 +21,7 @@ import PrintView from '../components/PrintView.vue'
 import type { PrintEvent } from '../components/PrintView.vue'
 import UndoToast from '../components/UndoToast.vue'
 import { useCalendarLookup } from '../composables/useCalendarLookup.js'
+import type { QuickAddResult } from '../lib/quickAdd.js'
 import { calendarLocales, currentLocale, t } from '../i18n.js'
 import { useCalendarsStore } from '../stores/calendars.js'
 import { useEventsStore } from '../stores/events.js'
@@ -340,6 +341,12 @@ function onNewEventClick(): void {
   dialogs.value?.create({ start: start.toISOString(), end: end.toISOString(), allDay: false })
 }
 
+// Opens the create dialog filled in, so what was read from the text can be
+// checked (and the calendar chosen) before anything is saved.
+function onQuickAdd(result: QuickAddResult): void {
+  dialogs.value?.create(result)
+}
+
 const fullCalendarRef = ref<InstanceType<typeof FullCalendar> | null>(null)
 const calendarCardRef = ref<HTMLElement | null>(null)
 
@@ -434,6 +441,7 @@ watch(enabledSubscriptionIds, (ids, oldIds) => {
       :can-create="writableEnabledCalendarIds.length > 0"
       :focus-date="calendarDate"
       @new-event="onNewEventClick"
+      @quick-add="onQuickAdd"
       @navigate="onMiniMonthNavigate"
       @search-select="onSearchSelect"
     />

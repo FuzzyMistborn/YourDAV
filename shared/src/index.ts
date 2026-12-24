@@ -149,6 +149,34 @@ export interface SearchResponse {
   feedDates?: { from: string; to: string }
 }
 
+/** Why an event in an import file counts as a duplicate. */
+export type ImportDuplicate = 'calendar' | 'file'
+
+export interface ImportPreviewEvent {
+  /** Position in the file; echoed back to choose what to import. */
+  index: number
+  summary: string
+  start: string // ISO 8601
+  allDay: boolean
+  isRecurring: boolean
+  duplicate: ImportDuplicate | null
+}
+
+export interface ImportPreview {
+  events: ImportPreviewEvent[]
+  /** Events past the server's import limit, which can't be imported. */
+  skipped: number
+}
+
+export interface CalendarImportResult {
+  imported: number
+  /** Events the import tried to add, plus those past the limit. */
+  total: number
+  skipped: number
+  /** Events left out as duplicates. */
+  duplicates: number
+}
+
 export interface SessionInfo {
   serverUrl: string
   username: string

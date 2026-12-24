@@ -59,6 +59,8 @@ export interface CalendarStore {
    * the server. Called after a write conflict proves the cached copy is stale.
    */
   invalidate?(ctx: DavContext, calendarId: string): void
+  /** Every event object in the calendar, unexpanded and with no time range. */
+  listRawObjects(ctx: DavContext, calendarId: string): Promise<RawObjectWithHref[]>
   getRawObject(ctx: DavContext, href: string): Promise<RawObject>
   /**
    * Batched form of getRawObject -- one CalDAV round trip for many hrefs,

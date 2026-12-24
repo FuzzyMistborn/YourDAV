@@ -295,7 +295,16 @@
     "result": "Imported {imported} of {total} event. | Imported {imported} of {total} events.",
     "skipped": "{skipped} exceeded the server's import limit and were skipped.",
     "submit": "Import",
-    "title": "Import events"
+    "title": "Import events",
+    "reading": "Reading file…",
+    "summary": "{selected} of {total} selected",
+    "inCalendar": "Already in calendar",
+    "inFile": "Repeated in file",
+    "selectAll": "Select all",
+    "overLimit": "{skipped} are over the server’s import limit and can’t be imported.",
+    "submitCount": "Import {n} event | Import {n} events",
+    "duplicates": "Left out {n} duplicate. | Left out {n} duplicates.",
+    "previewFailed": "Could not read the file."
   },
   "labels": {
     "chooseImage": "Please choose an image file",
@@ -575,5 +584,10 @@
     "thu": "Th",
     "fri": "Fr",
     "sat": "Sa"
+  },
+  "quickAdd": {
+    "label": "Quick add",
+    "placeholder": "Lunch Friday 12pm",
+    "failed": "Couldn’t load quick add. Reload the page and try again."
   }
 }

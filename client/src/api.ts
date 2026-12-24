@@ -2,6 +2,7 @@ import type {
   AddressBook,
   ApiError,
   Calendar,
+  CalendarImportResult,
   CalendarObject,
   Contact,
   CreateAddressBookInput,
@@ -11,6 +12,7 @@ import type {
   DeleteEventInput,
   GroupMembersInput,
   GroupMembersResult,
+  ImportPreview,
   ImportResult,
   LoginConfig,
   LoginRequest,
@@ -166,10 +168,12 @@ export const api = {
     const response = await request<SearchResponse>('/search', { method: 'POST', body: JSON.stringify({ ...query, tz }) })
     return { ...response, results: response.results.map(localizeFloating) }
   },
-  importIcs: (calendarId: string, ics: string) =>
-    request<{ imported: number; total: number; skipped: number }>(`/calendars/${calendarId}/import`, {
+  previewImport: (ics: string, calendarId?: string) =>
+    request<ImportPreview>('/calendars/import/preview', { method: 'POST', body: JSON.stringify({ ics, calendarId }) }),
+  importIcs: (calendarId: string, ics: string, include?: number[]) =>
+    request<CalendarImportResult>(`/calendars/${calendarId}/import`, {
       method: 'POST',
-      body: JSON.stringify({ ics }),
+      body: JSON.stringify({ ics, include }),
     }),
   // Export endpoints are plain browser-navigated downloads (Content-Disposition:
   // attachment), not fetch() calls -- the session cookie already goes along
