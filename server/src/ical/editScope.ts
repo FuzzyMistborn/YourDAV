@@ -1,6 +1,6 @@
 import type { EventFields, EventShift } from '@yourdav/shared'
 import ICAL from 'ical.js'
-import './iteratorGuard.js'
+import { UnsatisfiableRuleError } from './iteratorGuard.js'
 import { buildVeventComponent } from './mapper.js'
 import { ensureTimezoneRegistered, registerEmbeddedTimezones } from './timezones.js'
 import { addTime, cloneComponent, occurrenceTime, periodsOf, setTime } from './values.js'
@@ -94,27 +94,105 @@ function periodLength(master: ICAL.Component, recurrenceId: string): ICAL.Durati
   return period ? period.end.subtractDateTz(period.start) : null
 }
 
+/** Whether any occurrence of the series that isn't excluded falls before `boundary`. */
+function hasOccurrenceBefore(master: ICAL.Component, boundary: ICAL.Time): boolean {
+  const excluded = master.getAllProperties('exdate').flatMap((p) => p.getValues() as ICAL.Time[])
+  const kept = (start: ICAL.Time): boolean =>
+    start.compare(boundary) < 0 && !excluded.some((x) => x.compare(start) === 0)
+
+  // DTSTART is always an occurrence (RFC 5545), though ical.js leaves it out
+  // of a series that only has RDATEs.
+  if (kept(startOf(master))) return true
+
+  // ical.js's iterator throws on RDATE periods, so they're checked apart.
+  const rest = cloneComponent(master)
+  const periods: ICAL.Time[] = []
+  for (const prop of rest.getAllProperties('rdate')) {
+    if (prop.type !== 'period') continue
+    periods.push(...periodsOf(prop).map((p) => p.start))
+    rest.removeProperty(prop)
+  }
+  if (periods.some(kept)) return true
+  // With nothing to repeat, the iterator ignores EXDATE.
+  if (!rest.hasProperty('rrule') && !rest.hasProperty('rdate')) return false
+
+  try {
+    const first = new ICAL.Event(rest, { strictExceptions: false }).iterator().next()
+    return !!first && first.compare(boundary) < 0
+  } catch (err) {
+    if (err instanceof UnsatisfiableRuleError) return false
+    throw err
+  }
+}
+
 /**
  * Whether "this and future" from `recurrenceId` means the whole series: it
- * names the first occurrence, so there is nothing to leave behind. Truncating
- * there instead would leave a series that ends before it starts.
+ * names the first occurrence still there, so there is nothing to leave behind.
+ * Truncating there instead would leave a series with no occurrences.
  */
 export function coversWholeSeries(ics: string, recurrenceId: string): boolean {
-  const start = startOf(getMaster(parseCalendar(ics)))
-  return occurrenceTime(recurrenceId, start).compare(start) === 0
+  const master = getMaster(parseCalendar(ics))
+  return !hasOccurrenceBefore(master, occurrenceTime(recurrenceId, startOf(master)))
+}
+
+/** What's left of a COUNT rule for a series starting at `boundary`, or null without a COUNT. */
+function remainingCount(master: ICAL.Component, boundary: ICAL.Time): number | null {
+  const recur = master.getFirstPropertyValue('rrule') as ICAL.Recur | null
+  if (!recur?.count) return null
+  return Math.max(1, recur.count - countOccurrencesBefore(recur, startOf(master), boundary))
+}
+
+/**
+ * The editor sends the series' rule back, COUNT and all. Unless the user
+ * changed the count, a series starting later gets only what's left of it.
+ */
+function withRemainingCount(rrule: string, original: number | null, remaining: number | null): string {
+  const submitted = ICAL.Recur.fromString(rrule)
+  if (!remaining || submitted.count !== original) return rrule
+  submitted.count = remaining
+  return submitted.toString()
+}
+
+/** Moves a master's start up to `boundary`, dropping what came before it. */
+function startSeriesAt(master: ICAL.Component, boundary: ICAL.Time, fields: EventFields): EventFields {
+  const recur = (master.getFirstPropertyValue('rrule') as ICAL.Recur | null)?.clone()
+  const original = recur?.count ?? null
+  const remaining = remainingCount(master, boundary)
+
+  const end = boundary.clone()
+  end.addDuration(new ICAL.Event(master, { strictExceptions: false }).duration)
+  setTime(master, 'dtstart', boundary)
+  setTime(master, 'dtend', end)
+  master.removeAllProperties('duration')
+  if (recur && remaining) {
+    recur.count = remaining
+    master.updatePropertyWithValue('rrule', recur)
+  }
+  filterDates(master, 'rdate', (start) => start.compare(boundary) >= (recur ? 0 : 1))
+  filterDates(master, 'exdate', (start) => start.compare(boundary) >= 0)
+
+  return {
+    ...fields,
+    rrule: fields.rrule && withRemainingCount(fields.rrule, original, remaining),
+    rdate: fields.rdate.filter((iso) => extraDate(iso, boundary, fields.timezone).compare(boundary) >= 0),
+  }
 }
 
 /**
  * The all-events edit for a "this and future" from the first occurrence. The
  * fields were read from that occurrence, so they replace any override of it.
+ * Where earlier occurrences were deleted, the series starts there first, so
+ * the edit is measured from the occurrence it was made on.
  */
 export function applyFromFirst(ics: string, recurrenceId: string, fields: EventFields): string {
   const comp = parseCalendar(ics)
-  const target = occurrenceTime(recurrenceId, startOf(getMaster(comp)))
+  const master = getMaster(comp)
+  const target = occurrenceTime(recurrenceId, startOf(master))
   for (const v of comp.getAllSubcomponents('vevent')) {
     if (getRecurrenceId(v)?.compare(target) === 0) comp.removeSubcomponent(v)
   }
-  return applyAll(comp.toString(), fields, undefined, recurrenceId)
+  const rebased = startOf(master).compare(target) === 0 ? fields : startSeriesAt(master, target, fields)
+  return applyAll(comp.toString(), rebased, undefined, recurrenceId)
 }
 
 /** this-occurrence edit: replace/insert an override VEVENT with RECURRENCE-ID. */
@@ -395,12 +473,9 @@ export function applyThisAndFuture(
   // truncating or the "carried" rule silently ends up truncated too.
   const originalRrule = master.getFirstPropertyValue('rrule') as ICAL.Recur | null
   const carriedRrule = originalRrule ? originalRrule.clone() : null
-  const originalCount = originalRrule?.count
-  if (carriedRrule?.count) {
-    const masterDtstart = master.getFirstPropertyValue('dtstart') as ICAL.Time
-    const occurrencesBefore = countOccurrencesBefore(originalRrule as ICAL.Recur, masterDtstart, boundary)
-    carriedRrule.count = Math.max(1, carriedRrule.count - occurrencesBefore)
-  }
+  const originalCount = carriedRrule?.count ?? null
+  const remaining = remainingCount(master, boundary)
+  if (carriedRrule && remaining) carriedRrule.count = remaining
 
   const migratedOverrides: ICAL.Component[] = []
   for (const v of comp.getAllSubcomponents('vevent')) {
@@ -426,16 +501,9 @@ export function applyThisAndFuture(
   filterDates(master, 'exdate', (start) => !fromBoundary(start))
   revise(previous, master)
 
-  // The editor sends the series' rule back, COUNT and all. Unless the user
-  // changed the count, the new series gets only what's left of it.
-  let rrule = fields.rrule ?? (carriedRrule ? carriedRrule.toString() : null)
-  if (fields.rrule && carriedRrule?.count) {
-    const submitted = ICAL.Recur.fromString(fields.rrule)
-    if (submitted.count === originalCount) {
-      submitted.count = carriedRrule.count
-      rrule = submitted.toString()
-    }
-  }
+  const rrule = fields.rrule
+    ? withRemainingCount(fields.rrule, originalCount, remaining)
+    : (carriedRrule?.toString() ?? null)
 
   const newUid = crypto.randomUUID()
   const newFields: EventFields = {

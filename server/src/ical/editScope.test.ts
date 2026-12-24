@@ -2,8 +2,10 @@ import type { EventFields } from '@yourdav/shared'
 import { afterEach, describe, expect, it } from 'vitest'
 import {
   applyAll,
+  applyFromFirst,
   applyThisAndFuture,
   applyThisOccurrence,
+  coversWholeSeries,
   deleteThisAndFuture,
   deleteThisOccurrence,
   detachThisOccurrence,
@@ -358,5 +360,46 @@ describe('detachThisOccurrence', () => {
     expect(rest).toHaveLength(0)
     expect(single).toMatchObject({ summary: 'Moved', start: recurrenceId, isRecurring: false })
     expect(single!.uid).not.toBe('uid-detach')
+  })
+})
+
+describe('"this and future" after the first occurrence was deleted', () => {
+  const first = '2026-03-10T15:00:00.000Z'
+  const second = '2026-03-17T15:00:00.000Z'
+  const third = '2026-03-24T15:00:00.000Z'
+  const without = (rrule: string) => deleteThisOccurrence(calendarObjectToIcs('uid9', baseFields({ rrule })), first)
+
+  it('covers the whole series only from the first occurrence left', () => {
+    const ics = without('FREQ=WEEKLY')
+    expect(coversWholeSeries(ics, second)).toBe(true)
+    expect(coversWholeSeries(ics, third)).toBe(false)
+  })
+
+  it('covers the whole series across RDATEs, with or without a rule', () => {
+    const ics = calendarObjectToIcs('uid9', baseFields({ rrule: null, rdate: [second, third] }))
+    expect(coversWholeSeries(ics, second)).toBe(false)
+    expect(coversWholeSeries(deleteThisOccurrence(ics, first), second)).toBe(true)
+    expect(coversWholeSeries(deleteThisOccurrence(ics, first), third)).toBe(false)
+  })
+
+  it('edits from there without shifting later dates or gaining occurrences', () => {
+    let ics = without('FREQ=WEEKLY;COUNT=6')
+    ics = deleteThisOccurrence(ics, third)
+    const moved = { start: '2026-03-31T18:00:00.000Z', end: '2026-03-31T18:30:00.000Z' }
+    ics = applyThisOccurrence(ics, '2026-03-31T15:00:00.000Z', baseFields({ ...moved, summary: 'Late' }))
+
+    const result = applyFromFirst(
+      ics,
+      second,
+      // The editor sends the rule back as it was, COUNT and all.
+      baseFields({ summary: 'Renamed', start: second, end: '2026-03-17T15:30:00.000Z', rrule: 'FREQ=WEEKLY;COUNT=6' }),
+    )
+
+    expect(expand(result).map((o) => [o.start, o.summary])).toEqual([
+      [second, 'Renamed'],
+      [moved.start, 'Late'],
+      ['2026-04-07T15:00:00.000Z', 'Renamed'],
+      ['2026-04-14T15:00:00.000Z', 'Renamed'],
+    ])
   })
 })

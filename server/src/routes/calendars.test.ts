@@ -475,6 +475,14 @@ describe('DELETE /api/calendars/:id/events/:uid', () => {
     expect(storeMock.deleteObject).not.toHaveBeenCalled()
   })
 
+  it('leaves the error from unsubscribing a read-only calendar alone', async () => {
+    storeMock.discoverCalendars.mockResolvedValue([calendar({ isShared: true, readOnly: true })])
+    storeMock.unsubscribeCalendar.mockRejectedValue(new Error('network down'))
+    const app = await buildApp()
+    const res = await app.inject({ method: 'POST', url: `/api/calendars/${CAL_ID}/unsubscribe` })
+    expect(res.statusCode).toBe(500)
+  })
+
   it('reports a calendar deleted since it was last seen as 404, not 500', async () => {
     storeMock.discoverCalendars.mockResolvedValue([calendar()])
     storeMock.createObject.mockResolvedValue({ uid: 'n' })

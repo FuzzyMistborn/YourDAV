@@ -23,7 +23,13 @@ import {
 } from '../dav/sharing.js'
 import { icsToCalendarObject } from '../ical/mapper.js'
 import { expandCalendarObject } from '../ical/recurrence.js'
-import type { CalendarStore, ObjectRef, RawObject, RawObjectWithHref } from './CalendarStore.js'
+import type {
+  CalendarStore,
+  ObjectRef,
+  OnRewrite,
+  RawObject,
+  RawObjectWithHref,
+} from './CalendarStore.js'
 import { EtagConflictError, ForbiddenError, WriteRefusedError } from './errors.js'
 import { decodeUrlId, encodeId } from './idCodec.js'
 
@@ -274,18 +280,29 @@ export class DavCalendarStore implements CalendarStore {
   }
 
   /**
-   * A server that rewrites what it was sent (Baikal does, for events with
-   * attendees) returns no ETag, so ask. Failing to must not fail the write.
+   * The ETag a write left behind. A server that rewrites what it was sent
+   * (Baikal does, for events with attendees) returns none, so ask. Failing to
+   * must not fail the write.
    */
-  private async etagAfterWrite(ctx: DavContext, href: string): Promise<string | undefined> {
-    try {
-      return (await this.getRawObject(ctx, href)).etag || undefined
-    } catch {
-      return undefined
-    }
+  private async etagAfterWrite(
+    ctx: DavContext,
+    href: string,
+    response: Response,
+    onRewrite?: OnRewrite,
+  ): Promise<string | undefined> {
+    const header = response.headers.get('etag')
+    if (header) return header
+    const stored = await this.getRawObject(ctx, href).catch(() => null)
+    onRewrite?.(stored)
+    return stored?.etag
   }
 
-  async createObject(ctx: DavContext, calendarId: string, ics: string): Promise<CalendarObject> {
+  async createObject(
+    ctx: DavContext,
+    calendarId: string,
+    ics: string,
+    onRewrite?: OnRewrite,
+  ): Promise<CalendarObject> {
     const client = await createClient(ctx)
     const url = decodeUrlId(calendarId)
     assertHrefSameHost(ctx.baseUrl, url)
@@ -304,11 +321,16 @@ export class DavCalendarStore implements CalendarStore {
     }
 
     const href = new URL(filename, url.endsWith('/') ? url : `${url}/`).toString()
-    const etag = response.headers.get('etag') ?? (await this.etagAfterWrite(ctx, href)) ?? ''
+    const etag = (await this.etagAfterWrite(ctx, href, response, onRewrite)) ?? ''
     return icsToCalendarObject(ics, calendarId, href, etag)
   }
 
-  async updateObject(ctx: DavContext, obj: ObjectRef, ics: string): Promise<CalendarObject> {
+  async updateObject(
+    ctx: DavContext,
+    obj: ObjectRef,
+    ics: string,
+    onRewrite?: OnRewrite,
+  ): Promise<CalendarObject> {
     assertHrefSameHost(ctx.baseUrl, obj.href)
     const client = await createClient(ctx)
 
@@ -326,7 +348,7 @@ export class DavCalendarStore implements CalendarStore {
       throw writeError('update', response)
     }
 
-    const etag = response.headers.get('etag') ?? (await this.etagAfterWrite(ctx, obj.href)) ?? obj.etag
+    const etag = (await this.etagAfterWrite(ctx, obj.href, response, onRewrite)) ?? obj.etag
     return icsToCalendarObject(ics, obj.calendarId, obj.href, etag)
   }
 

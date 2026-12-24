@@ -36,21 +36,42 @@ const NEXT_OCCURRENCE_WINDOW_MS = 2 * 365 * 86400000
 // enough to catch one that is still going on.
 const ONGOING_LOOKBACK_MS = 31 * 86400000
 
-/** The first occurrence of a series matching `needle` that is under way or still to come. */
-function nextOccurrence(
+// Wide enough to hold any real series.
+const ALL_TIME = { start: '0001-01-01T00:00:00.000Z', end: '2200-01-01T00:00:00.000Z' }
+
+/**
+ * The occurrence to show for a search hit on a series: the first matching one
+ * under way or to come, else the latest past one. It must be a real occurrence
+ * if the series has any, even when none matches: a result without a
+ * recurrenceId is edited and deleted as the whole series, unasked.
+ */
+function searchOccurrence(
   row: { calendar_id: string; href: string; etag: string; ics: string },
   needle: string,
   zone: string,
 ): CalendarObject | undefined {
   const now = Date.now()
-  const range = {
+  const expand = (range: TimeRange): CalendarObject[] =>
+    expandCalendarObject(row.ics, row.calendar_id, row.href, row.etag, range)
+  const byStart = (a: CalendarObject, b: CalendarObject): number => instantOf(a.start, zone) - instantOf(b.start, zone)
+  const matches = (e: CalendarObject): boolean =>
+    [e.summary, e.description, e.location].some((text) => text?.toLowerCase().includes(needle))
+  const upcoming = (list: CalendarObject[]): CalendarObject | undefined =>
+    list.filter((e) => !hasEnded(e, now, zone)).sort(byStart)[0]
+
+  const near = expand({
     start: new Date(now - ONGOING_LOOKBACK_MS).toISOString(),
     end: new Date(now + NEXT_OCCURRENCE_WINDOW_MS).toISOString(),
-  }
-  return expandCalendarObject(row.ics, row.calendar_id, row.href, row.etag, range)
-    .filter((e) => !hasEnded(e, now, zone))
-    .filter((e) => [e.summary, e.description, e.location].some((text) => text?.toLowerCase().includes(needle)))
-    .sort((a, b) => instantOf(a.start, zone) - instantOf(b.start, zone))[0]
+  })
+  const soon = upcoming(near.filter(matches))
+  if (soon) return soon
+
+  // Expansion stops after a few thousand occurrences, counted from the start of
+  // the range, so `near` is what covers the recent ones of a long dense series.
+  const all = [...expand(ALL_TIME), ...near].sort(byStart)
+  const matching = all.filter(matches)
+  const candidates = matching.length > 0 ? matching : all
+  return upcoming(candidates) ?? candidates.at(-1)
 }
 
 interface ObjectRow {
@@ -304,9 +325,8 @@ export class SqliteCalendarStore implements CalendarStore {
    * calendar first (a cold cache pays one sync per calendar here; every
    * later search is a single indexed-free column scan), then substring-
    * matches the lowercased `search_text` blob. Returns one result per stored
-   * object, so a weekly meeting is one result, not 200: its next matching
-   * occurrence, or the series master if none is coming up. The route sorts
-   * and caps.
+   * object, so a weekly meeting is one result, not 200: see searchOccurrence.
+   * The route sorts and caps.
    */
   async searchEvents(ctx: DavContext, query: string, timeZone = 'utc'): Promise<CalendarObject[]> {
     const needle = query.trim().toLowerCase()
@@ -327,8 +347,9 @@ export class SqliteCalendarStore implements CalendarStore {
     for (const row of rows) {
       try {
         const master = icsToCalendarObject(row.ics, row.calendar_id, row.href, row.etag)
-        const next = master.isRecurring ? nextOccurrence(row, needle, timeZone) : undefined
-        results.push(next ?? master)
+        const occurrence = master.isRecurring ? searchOccurrence(row, needle, timeZone) : undefined
+        // A series with every occurrence excluded has only its master.
+        results.push(occurrence ?? master)
       } catch {
         continue
       }
@@ -363,14 +384,16 @@ export class SqliteCalendarStore implements CalendarStore {
   }
 
   async createObject(ctx: DavContext, calendarId: string, ics: string): Promise<CalendarObject> {
-    const created = await this.dav.createObject(ctx, calendarId, ics)
-    this.upsertObjectRow(deriveUserKey(ctx), calendarId, created.uid, created.href, created.etag, ics)
+    let stored: RawObject | null | undefined
+    const created = await this.dav.createObject(ctx, calendarId, ics, (raw) => (stored = raw))
+    this.reflectWrite(ctx, { calendarId, uid: created.uid, href: created.href, etag: created.etag }, ics, stored)
     return created
   }
 
   async updateObject(ctx: DavContext, obj: ObjectRef, ics: string): Promise<CalendarObject> {
-    const updated = await this.dav.updateObject(ctx, obj, ics)
-    this.upsertObjectRow(deriveUserKey(ctx), obj.calendarId, obj.uid, obj.href, updated.etag, ics)
+    let stored: RawObject | null | undefined
+    const updated = await this.dav.updateObject(ctx, obj, ics, (raw) => (stored = raw))
+    this.reflectWrite(ctx, { ...obj, etag: updated.etag }, ics, stored)
     return updated
   }
 
@@ -395,6 +418,24 @@ export class SqliteCalendarStore implements CalendarStore {
   private purgeCalendarRows(userKey: string, calendarId: string): void {
     this.db.prepare('DELETE FROM objects WHERE user_key = ? AND calendar_id = ?').run(userKey, calendarId)
     this.db.prepare('DELETE FROM calendars WHERE user_key = ? AND calendar_id = ?').run(userKey, calendarId)
+  }
+
+  /**
+   * Caches what a write left on the server. `stored` is set when the server
+   * may have rewritten `sent` (see OnRewrite): its copy is cached instead, or
+   * nothing if that couldn't be read, so the next read fetches it.
+   */
+  private reflectWrite(ctx: DavContext, obj: ObjectRef, sent: string, stored: RawObject | null | undefined): void {
+    const userKey = deriveUserKey(ctx)
+    if (stored === null) {
+      this.db
+        .prepare('DELETE FROM objects WHERE user_key = ? AND calendar_id = ? AND uid = ?')
+        .run(userKey, obj.calendarId, obj.uid)
+      this.invalidate(ctx, obj.calendarId)
+      return
+    }
+    const { etag, ics } = stored ?? { etag: obj.etag, ics: sent }
+    this.upsertObjectRow(userKey, obj.calendarId, obj.uid, obj.href, etag, ics)
   }
 
   private upsertObjectRow(

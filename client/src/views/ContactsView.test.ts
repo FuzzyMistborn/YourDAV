@@ -118,6 +118,25 @@ describe('ContactsView', () => {
     expect(update.mock.calls[1]![1]).toMatchObject({ href: '/book/Grace.vcf', name: { given: 'Grace' } })
   })
 
+  it('can reapply a conflicting edit after you have switched address books', async () => {
+    vi.spyOn(api, 'getAddressBooks').mockResolvedValue([book, { ...book, id: 'other', displayName: 'Work' }])
+    vi.spyOn(api, 'getContacts').mockImplementation(async (id) => (id === 'book' ? [contact('Ada')] : []))
+    const { root } = mount(ContactsView)
+    await vi.waitFor(() => expect(items(root)).toEqual(['Ada']))
+    let fail!: () => void
+    vi.spyOn(api, 'updateContact').mockImplementation(
+      () => new Promise((_, reject) => (fail = () => reject(new ApiRequestError(412, { error: 'conflict', message: 'x' })))),
+    )
+    await click(root, '.address-books__item', 'Friends')
+    await click(root, '.contact-item', 'Ada')
+    await click(root, '.detail-actions button', 'Edit')
+    submit(find(root, '.edit-form'))
+    await click(root, '.address-books__item', 'Work')
+    fail()
+    await vi.waitFor(() => find(root, '.overlay .dialog__version'))
+    expect(find(root, '.overlay .btn-primary')).toBeTruthy()
+  })
+
   it.each(['save', 'delete'])('still reports a %s conflict after you have moved on', async (action) => {
     const root = await render()
     let fail!: () => void

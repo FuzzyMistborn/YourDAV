@@ -193,7 +193,8 @@ async function onCreateSave(calendarId: string, fields: EventFields): Promise<vo
 
 /**
  * Whether there is a "this one or all of them?" to ask. A search hit for a
- * finished series names no occurrence, so it can only mean the whole series.
+ * series with every occurrence deleted names none, so it can only mean the
+ * whole series.
  */
 function needsScope(event: CalendarObject): boolean {
   return event.isRecurring && event.recurrenceId !== null

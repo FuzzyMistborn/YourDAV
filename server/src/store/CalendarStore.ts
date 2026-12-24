@@ -25,6 +25,12 @@ export interface RawObjectWithHref extends RawObject {
   href: string
 }
 
+/**
+ * Called when the server answers a write without an ETag, which means it may
+ * have rewritten what it was sent: with its copy, or null if that can't be read.
+ */
+export type OnRewrite = (stored: RawObject | null) => void
+
 export interface CalendarStore {
   discoverCalendars(ctx: DavContext): Promise<Calendar[]>
   createCalendar(ctx: DavContext, input: CreateCalendarInput): Promise<Calendar>
@@ -36,9 +42,8 @@ export interface CalendarStore {
    * Present only on stores that maintain one (SqliteCalendarStore) -- the
    * plain DAV store has no server-side text search, so the search route
    * falls back to its own bounded getEvents sweep when this is absent.
-   * Returns one CalendarObject per matching stored object (the series
-   * master for a recurring event, not every occurrence); the caller sorts
-   * and caps.
+   * Returns one CalendarObject per matching stored object (one occurrence of
+   * a recurring event, not every one); the caller sorts and caps.
    */
   searchEvents?(ctx: DavContext, query: string, timeZone: string): Promise<CalendarObject[]>
   /**
@@ -56,8 +61,8 @@ export interface CalendarStore {
    */
   getRawObjects(ctx: DavContext, hrefs: string[]): Promise<RawObjectWithHref[]>
   syncCalendar(ctx: DavContext, calendarId: string, syncToken?: string): Promise<SyncResult>
-  createObject(ctx: DavContext, calendarId: string, ics: string): Promise<CalendarObject>
-  updateObject(ctx: DavContext, obj: ObjectRef, ics: string): Promise<CalendarObject>
+  createObject(ctx: DavContext, calendarId: string, ics: string, onRewrite?: OnRewrite): Promise<CalendarObject>
+  updateObject(ctx: DavContext, obj: ObjectRef, ics: string, onRewrite?: OnRewrite): Promise<CalendarObject>
   deleteObject(ctx: DavContext, obj: ObjectRef): Promise<void>
   /** Owner-only: deletes the whole calendar collection, which also revokes it for every recipient it was shared with. */
   deleteCalendar(ctx: DavContext, calendarId: string): Promise<void>
