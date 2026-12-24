@@ -13,6 +13,7 @@ const storeMock = {
   getEvents: vi.fn(),
   getRawObject: vi.fn(),
   getRawObjects: vi.fn(),
+  listRawObjects: vi.fn(),
   syncCalendar: vi.fn(),
   createObject: vi.fn(),
   updateObject: vi.fn(),
@@ -325,6 +326,7 @@ describe('POST /api/calendars/:id/import', () => {
 
   beforeEach(() => {
     storeMock.discoverCalendars.mockResolvedValue([calendar()])
+    storeMock.listRawObjects.mockResolvedValue([])
     storeMock.createObject.mockResolvedValue({})
   })
 
@@ -340,7 +342,7 @@ describe('POST /api/calendars/:id/import', () => {
     })
     const app = await buildApp()
     const res = await post(app, ics(20))
-    expect(res.json()).toEqual({ imported: 20, total: 20, skipped: 0 })
+    expect(res.json()).toEqual({ imported: 20, total: 20, skipped: 0, duplicates: 0 })
     expect(maxInFlight).toBeGreaterThan(1)
     expect(maxInFlight).toBeLessThanOrEqual(6)
   })
@@ -349,7 +351,7 @@ describe('POST /api/calendars/:id/import', () => {
     storeMock.createObject.mockRejectedValueOnce(new Error('rejected')).mockResolvedValue({})
     const app = await buildApp()
     const res = await post(app, ics(5))
-    expect(res.json()).toEqual({ imported: 4, total: 5, skipped: 0 })
+    expect(res.json()).toEqual({ imported: 4, total: 5, skipped: 0, duplicates: 0 })
     expect(storeMock.createObject).toHaveBeenCalledTimes(5)
   })
 })
@@ -510,5 +512,76 @@ describe('DELETE /api/calendars/:id/events/:uid', () => {
     storeMock.discoverCalendars.mockResolvedValue([])
     storeMock.createObject.mockRejectedValue(new Error('409 Conflict'))
     expect((await create()).statusCode).toBe(404)
+  })
+})
+
+describe('importing an .ics file', () => {
+  const ics = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//test//EN',
+    ...['a', 'b'].flatMap((uid) => [
+      'BEGIN:VEVENT',
+      `UID:${uid}`,
+      'DTSTAMP:20260101T000000Z',
+      'DTSTART:20260310T120000Z',
+      `SUMMARY:Event ${uid}`,
+      'END:VEVENT',
+    ]),
+    'END:VCALENDAR',
+  ].join('\r\n')
+  const stored = { href: 'a.ics', etag: '"a"', ics: ics.replace(/BEGIN:VEVENT\r\nUID:b[\s\S]*?END:VEVENT\r\n/, '') }
+
+  beforeEach(() => {
+    storeMock.discoverCalendars.mockResolvedValue([calendar()])
+    storeMock.listRawObjects.mockResolvedValue([stored])
+    storeMock.createObject.mockResolvedValue({})
+  })
+
+  const post = async (url: string, payload: object) => {
+    const app = await buildApp()
+    return app.inject({ method: 'POST', url: `/api/calendars/${url}`, payload })
+  }
+  const created = () => storeMock.createObject.mock.calls.map((c) => c[2] as string)
+
+  it('previews what is already in the calendar without writing', async () => {
+    const res = await post('import/preview', { ics, calendarId: CAL_ID })
+    expect(res.json().events.map((e: { summary: string; duplicate: string | null }) => [e.summary, e.duplicate])).toEqual([
+      ['Event a', 'calendar'],
+      ['Event b', null],
+    ])
+    expect(storeMock.createObject).not.toHaveBeenCalled()
+  })
+
+  it('previews an import into a new calendar, and 404s on an unknown one', async () => {
+    const res = await post('import/preview', { ics })
+    expect(res.json().events).toHaveLength(2)
+    expect(storeMock.listRawObjects).not.toHaveBeenCalled()
+    expect((await post('import/preview', { ics, calendarId: 'nope' })).statusCode).toBe(404)
+  })
+
+  it('leaves duplicates out unless told which events to import', async () => {
+    const res = await post(`${CAL_ID}/import`, { ics })
+    expect(res.json()).toEqual({ imported: 1, total: 1, skipped: 0, duplicates: 1 })
+    expect(created()).toEqual([expect.stringContaining('UID:b')])
+  })
+
+  it('gives a duplicate imported on purpose a UID of its own', async () => {
+    const res = await post(`${CAL_ID}/import`, { ics, include: [0] })
+    expect(res.json()).toEqual({ imported: 1, total: 1, skipped: 0, duplicates: 0 })
+    expect(created()).toHaveLength(1)
+    expect(created()[0]).toContain('SUMMARY:Event a')
+    expect(created()[0]).not.toMatch(/UID:a\r/)
+  })
+
+  it('retries under a new UID when the server refuses the file’s', async () => {
+    storeMock.createObject.mockRejectedValueOnce(new EtagConflictError('uid in use'))
+    const res = await post(`${CAL_ID}/import`, { ics })
+    expect(res.json().imported).toBe(1)
+    expect(created()[1]).not.toMatch(/UID:b\r/)
+  })
+
+  it('400s on an include that is not a list of positions', async () => {
+    expect((await post(`${CAL_ID}/import`, { ics, include: ['a'] })).statusCode).toBe(400)
   })
 })

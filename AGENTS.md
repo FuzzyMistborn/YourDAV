@@ -530,18 +530,25 @@ pins it to that zone. Server-side range filtering still compares them as UTC.
     change matching to token-prefix. `search_text` is NULL for rows synced
     before this shipped until their next sync — those just don't match.
   - Frontend: `SearchBox.vue`, 300ms debounce, min 2 chars; sends only `q`.
-- **ICS import** — `POST /api/calendars/:id/import`, body `{ ics }`.
-  `server/src/ical/importIcs.ts` splits a multi-VEVENT file into one
-  VCALENDAR per source UID (master + its RECURRENCE-ID overrides), assigns
-  each a **fresh** UID (avoids collisions), creates via the normal
-  `store.createObject`. Partial failure doesn't abort
-  (`imported`/`total`/`skipped`). Cap is `MAX_IMPORT_EVENTS` (default 5000);
-  events past it are counted in `skipped`, logged, and shown in the dialog.
+- **ICS import** -- `POST /api/calendars/import/preview` `{ics, calendarId?}`
+  then `POST /api/calendars/:id/import` `{ics, include?}` (positions from the
+  preview; without it, everything that isn't a duplicate).
+  `ical/importIcs.ts` splits the file into one VCALENDAR per source UID
+  (master + overrides). **The source UID is kept**, so a later import
+  recognises the event; a UID-less event gets a content hash. A duplicate
+  (`ical/importDuplicates.ts`) has the same UID as something in the target
+  calendar, or the same title, start, end and repeat rule (which catches
+  copies imported under fresh UIDs by older releases). Importing one anyway,
+  or a server refusing the UID, gets a fresh UID. Only the target calendar is
+  checked; the dialog preselects the one named like the file. Partial failure
+  doesn't abort. Cap is `MAX_IMPORT_EVENTS` (default 5000); events past it
+  are counted in `skipped`, logged, and shown in the dialog.
+  Verified (2026-12) on Radicale and Baikal, cache on and off: both accept
+  the same UID in two calendars of one account.
   **Future idea (if big imports still bite):** client-side chunked import --
   split the file into batches of whole UID groups (never cut a master from
   its RECURRENCE-ID overrides), POST each in turn with progress, and report a
-  combined total. Caveat: imports assign fresh UIDs, so retrying a failed or
-  partly-applied chunk duplicates events; track completed chunks to avoid it.
+  combined total.
 - **External ICS** (import and subscriptions) is parsed with
   `parseExternalIcs`, which adds the missing `VALUE=DATE` to bare `YYYYMMDD`
   values that ical.js would otherwise mangle.

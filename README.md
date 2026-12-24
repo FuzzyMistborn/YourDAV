@@ -20,7 +20,7 @@ earlier release.
 - Real IANA timezone support (read and write), including across
   DST transitions
 - Search across all calendars
-- ICS file import
+- ICS file import with a preview that leaves out events already in the calendar
 - WebCal/ICS URL subscriptions (read-only)
 - Calendar sharing between users on the same CalDAV server (Radicale
   sharing API and Baikal `cs:share`, with an in-app accept flow)

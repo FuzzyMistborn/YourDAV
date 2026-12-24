@@ -295,7 +295,16 @@
     "result": "{total} gertaeratik {imported} inportatu da. | {total} gertaeratik {imported} inportatu dira.",
     "skipped": "{skipped} gertaerak zerbitzariaren inportazio-muga gainditu dute eta saltatu egin dira.",
     "submit": "Inportatu",
-    "title": "Inportatu gertaerak"
+    "title": "Inportatu gertaerak",
+    "reading": "Fitxategia irakurtzen…",
+    "summary": "{total}(e)tik {selected} hautatuta",
+    "inCalendar": "Dagoeneko egutegian",
+    "inFile": "Fitxategian errepikatuta",
+    "selectAll": "Hautatu denak",
+    "overLimit": "{skipped} zerbitzariaren inportazio-mugaz gaindikoak dira eta ezin dira inportatu.",
+    "submitCount": "Inportatu gertaera {n} | Inportatu {n} gertaera",
+    "duplicates": "Bikoiztu {n} kanpoan utzi da. | {n} bikoiztu kanpoan utzi dira.",
+    "previewFailed": "Ezin izan da fitxategia irakurri."
   },
   "labels": {
     "chooseImage": "Aukeratu irudi-fitxategi bat",

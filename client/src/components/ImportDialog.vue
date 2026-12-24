@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { type Calendar, cssColorHex, normalizeHex } from '@yourdav/shared'
-import { computed, ref } from 'vue'
+import { type Calendar, cssColorHex, type ImportPreview, type ImportPreviewEvent, normalizeHex } from '@yourdav/shared'
+import { DateTime } from 'luxon'
+import { computed, reactive, ref } from 'vue'
 import { api, ApiRequestError } from '../api.js'
 import { t } from '../i18n.js'
 import { useCalendarsStore } from '../stores/calendars.js'
@@ -49,8 +50,9 @@ const emit = defineEmits<{ imported: []; close: [] }>()
 // it as an import target at all.
 const writableCalendars = computed(() => props.calendars.filter((c) => !c.readOnly))
 
-// Defaults to creating a new calendar from the file; existing calendars are
-// opt-in from the dropdown.
+// A new calendar by default; importing into the calendar the file is named
+// after (e.g. the one a previous import of it made) is preselected instead,
+// so that what is already there shows up as duplicates.
 const calendarId = ref(NEW_CALENDAR)
 // Same default as the sidebar's new-calendar swatch (CalendarList.vue).
 const newColor = ref('#0082c9')
@@ -59,45 +61,114 @@ const submitting = ref(false)
 const error = ref<string | null>(null)
 const resultText = ref<string | null>(null)
 
+const reading = ref(false)
+const preview = ref<ImportPreview | null>(null)
+// Positions (see ImportPreviewEvent.index) of the events to import.
+const selected = reactive(new Set<number>())
+const duplicateCount = computed(() => preview.value?.events.filter((e) => e.duplicate).length ?? 0)
+const allSelected = computed(() => selected.size === preview.value?.events.length)
+
 let fileSeq = 0
+let previewSeq = 0
+
+function fileName(picked: File): string {
+  return picked.name.replace(/\.[^.]+$/, '') || t('import.fallbackName')
+}
+
+/**
+ * Asks the server what importing into the chosen calendar would add, and ticks
+ * all of it except the positions in `leaveOut`.
+ */
+async function loadPreview(leaveOut: ReadonlySet<number> = new Set()): Promise<void> {
+  const picked = file.value
+  const seq = ++previewSeq
+  preview.value = null
+  selected.clear()
+  error.value = null
+  if (!picked) return
+  reading.value = true
+  try {
+    const result = await api.previewImport(await picked.text(), calendarId.value || undefined)
+    if (seq !== previewSeq) return
+    preview.value = result
+    for (const event of result.events) if (!event.duplicate && !leaveOut.has(event.index)) selected.add(event.index)
+  } catch (err) {
+    if (seq === previewSeq) error.value = err instanceof ApiRequestError ? err.message : t('import.previewFailed')
+  } finally {
+    if (seq === previewSeq) reading.value = false
+  }
+}
 
 async function onFileChange(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement
   const picked = input.files?.[0] ?? null
   file.value = picked
+  resultText.value = null
   const seq = ++fileSeq
-  if (!picked) return
-  const color = calendarColorFromIcs(await picked.text())
-  // A newer selection superseded this one while the file was being read.
-  if (seq !== fileSeq) return
-  if (color) newColor.value = color
+  if (picked) {
+    const ics = await picked.text()
+    // A newer selection superseded this one while the file was being read.
+    if (seq !== fileSeq) return
+    const color = calendarColorFromIcs(ics)
+    if (color) newColor.value = color
+    const name = calendarNameFromIcs(ics, fileName(picked))
+    calendarId.value = writableCalendars.value.find((c) => c.displayName === name)?.id ?? NEW_CALENDAR
+  }
+  await loadPreview()
+}
+
+function onCalendarChange(): void {
+  resultText.value = null
+  void loadPreview()
+}
+
+function toggle(index: number): void {
+  if (selected.has(index)) selected.delete(index)
+  else selected.add(index)
+}
+
+function toggleAll(): void {
+  if (allSelected.value) selected.clear()
+  else for (const event of preview.value?.events ?? []) selected.add(event.index)
+}
+
+function formatWhen(event: ImportPreviewEvent): string {
+  const dt = DateTime.fromISO(event.start, { zone: event.allDay ? 'utc' : undefined })
+  return dt.isValid ? dt.toFormat(t(event.allDay ? 'datetime.shortDate' : 'datetime.shortDateTime')) : ''
 }
 
 async function onSubmit(): Promise<void> {
-  if (!file.value) return
+  if (!file.value || selected.size === 0) return
   error.value = null
   resultText.value = null
   submitting.value = true
+  // Taken before the first await, so this import is of what was on screen.
+  const include = [...selected]
+  const unticked = new Set(preview.value?.events.filter((e) => !selected.has(e.index)).map((e) => e.index))
   try {
     const ics = await file.value.text()
     let targetId = calendarId.value
     if (targetId === NEW_CALENDAR) {
-      const fallback = file.value.name.replace(/\.[^.]+$/, '') || t('import.fallbackName')
-      const created = await calendarsStore.create(calendarNameFromIcs(ics, fallback), newColor.value)
+      const created = await calendarsStore.create(calendarNameFromIcs(ics, fileName(file.value)), newColor.value)
       targetId = created.id
       // Retarget so a second click imports into this calendar rather than
       // creating a duplicate.
       calendarId.value = targetId
     }
-    const result = await api.importIcs(targetId, ics)
-    resultText.value = t('import.result', { imported: result.imported, total: result.total }, result.total)
-    if (result.skipped > 0) {
-      resultText.value += ` ${t('import.skipped', { skipped: result.skipped })}`
-    }
+    const result = await api.importIcs(targetId, ics, include)
+    let text = t('import.result', { imported: result.imported, total: result.total }, result.total)
+    if (result.skipped > 0) text += ` ${t('import.skipped', { skipped: result.skipped })}`
+    if (result.duplicates > 0) text += ` ${t('import.duplicates', { n: result.duplicates }, result.duplicates)}`
     emit('imported')
     // Close on a clean import; a partial failure stays open so the user can
     // read the "Imported N of M" count.
-    if (result.imported === result.total) emit('close')
+    if (result.imported === result.total) {
+      emit('close')
+      return
+    }
+    // What got in now shows as duplicate, so another go adds only the rest.
+    await loadPreview(unticked)
+    resultText.value = text
   } catch (err) {
     error.value = err instanceof ApiRequestError ? err.message : t('import.failed')
   } finally {
@@ -114,7 +185,7 @@ async function onSubmit(): Promise<void> {
 
       <label class="field">
         <span>{{ $t('common.calendar') }}</span>
-        <select v-model="calendarId">
+        <select v-model="calendarId" :disabled="submitting" @change="onCalendarChange">
           <option :value="NEW_CALENDAR">{{ $t('import.newCalendar') }}</option>
           <option v-for="cal in writableCalendars" :key="cal.id" :value="cal.id">{{ cal.displayName }}</option>
         </select>
@@ -127,16 +198,55 @@ async function onSubmit(): Promise<void> {
 
       <label class="field">
         <span>{{ $t('import.file') }}</span>
-        <input type="file" accept=".ics,text/calendar" required @change="onFileChange" />
+        <input type="file" accept=".ics,text/calendar" required :disabled="submitting" @change="onFileChange" />
       </label>
+
+      <p v-if="reading" class="dialog__hint">{{ $t('import.reading') }}</p>
+      <div v-if="preview" class="preview">
+        <label class="preview__all">
+          <input type="checkbox" :checked="allSelected" :disabled="submitting" @change="toggleAll" />
+          <span>{{ $t('import.selectAll') }}</span>
+          <span class="preview__count">
+            {{ $t('import.summary', { selected: selected.size, total: preview.events.length }) }}
+          </span>
+        </label>
+        <ul class="preview__list">
+          <li v-for="event in preview.events" :key="event.index">
+            <label>
+              <input
+                type="checkbox"
+                :checked="selected.has(event.index)"
+                :disabled="submitting"
+                @change="toggle(event.index)"
+              />
+              <span class="preview__event">
+                <span class="preview__title">{{ event.summary || $t('common.noTitle') }}</span>
+                <span class="preview__when">
+                  {{ formatWhen(event) }}<template v-if="event.isRecurring"> ↻</template>
+                </span>
+              </span>
+              <span v-if="event.duplicate" class="preview__badge">
+                {{ $t(event.duplicate === 'file' ? 'import.inFile' : 'import.inCalendar') }}
+              </span>
+            </label>
+          </li>
+        </ul>
+        <p v-if="preview.skipped > 0" class="dialog__hint">{{ $t('import.overLimit', { skipped: preview.skipped }) }}</p>
+      </div>
 
       <p v-if="error" class="dialog__error">{{ error }}</p>
       <p v-if="resultText" class="dialog__success">{{ resultText }}</p>
 
       <div class="dialog__actions">
         <button type="button" class="btn btn-ghost" @click="emit('close')">{{ $t('common.close') }}</button>
-        <button type="submit" class="btn btn-primary" :disabled="!file || submitting">
-          {{ submitting ? $t('import.importing') : $t('import.submit') }}
+        <button type="submit" class="btn btn-primary" :disabled="selected.size === 0 || submitting">
+          {{
+            submitting
+              ? $t('import.importing')
+              : preview
+                ? $t('import.submitCount', { n: selected.size }, selected.size)
+                : $t('import.submit')
+          }}
         </button>
       </div>
     </form>
@@ -160,7 +270,10 @@ async function onSubmit(): Promise<void> {
   padding: 1.5rem;
   border-radius: var(--radius-lg);
   box-shadow: var(--shadow-lg);
-  width: 340px;
+  width: 400px;
+  max-width: calc(100vw - 2rem);
+  max-height: 90vh;
+  overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 0.85rem;
@@ -191,6 +304,60 @@ input,
 select {
   padding: 0.5rem 0.6rem;
   font-size: 0.9rem;
+}
+.preview {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  font-size: 0.82rem;
+}
+.preview label {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  cursor: pointer;
+}
+.preview__all {
+  padding: 0 0.5rem;
+}
+.preview__count {
+  margin-left: auto;
+  color: var(--color-text-muted);
+}
+.preview__list {
+  max-height: 16rem;
+  overflow-y: auto;
+  margin: 0;
+  padding: 0.25rem 0.5rem;
+  list-style: none;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+}
+.preview__list li {
+  padding: 0.25rem 0;
+}
+.preview__event {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+}
+.preview__title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.preview__when {
+  font-size: 0.75rem;
+  color: var(--color-text-faint);
+}
+.preview__badge {
+  flex-shrink: 0;
+  padding: 0.1rem 0.4rem;
+  border-radius: var(--radius-sm);
+  background: var(--color-surface-hover);
+  color: var(--color-text-muted);
+  font-size: 0.72rem;
 }
 .dialog__error {
   margin: 0;
