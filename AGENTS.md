@@ -513,23 +513,28 @@ pins it to that zone. Server-side range filtering still compares them as UTC.
 
 ## Search, ICS import, subscriptions
 
-- **Search** — `GET /api/search?q=` (`server/src/routes/search.ts`),
-  substring over summary/description/location, case-insensitive, capped at
-  25. Current and upcoming hits come first, soonest first, then past hits,
-  newest first. Two backends:
-  - **Cache off (`DavCalendarStore`)** — the route's own `windowSweep`:
-    loops `discoverCalendars` + `getEvents` over a default ±1yr/±2yr window
-    (overridable via `start`/`end`). Scales with calendar count × window.
-  - **Cache on (`SqliteCalendarStore`)** — the store exposes an optional
-    `searchEvents(ctx, q)`; the route uses it instead. It freshens every
-    calendar (`ensureFresh`), then substring-scans a per-object lowercased
-    `search_text` blob (built by `ical/searchText.ts`, stored on the
-    `objects` row). **Full history, no window.** Returns one hit per stored
-    object, not every occurrence (unlike the sweep): for a recurring event the
-    next matching occurrence, else the latest past one. Substring, not FTS5: FTS5 would silently
-    change matching to token-prefix. `search_text` is NULL for rows synced
-    before this shipped until their next sync — those just don't match.
-  - Frontend: `SearchBox.vue`, 300ms debounce, min 2 chars; sends only `q`.
+- **Search** -- `POST /api/search` (`server/src/routes/search.ts`; POST
+  because feed URLs carry secret tokens), body `{q, tz, from?, to?,
+  calendarIds?, subscriptions?}`, answers `{results, failed}`. Substring over
+  summary/description/location, capped at 25, current and upcoming first.
+  `from`/`to` are calendar dates in the viewer's zone (`onDates`).
+  Calendars have two backends:
+  - **Cache off (`DavCalendarStore`)** -- `windowSweep`: `getEvents` per
+    calendar over -1yr/+2yr, or the picked dates (an open end reaches that
+    far from the given one). Scales with calendar count x window.
+  - **Cache on (`SqliteCalendarStore.searchEvents`)** -- substring-scans the
+    `search_text` blob (`ical/searchText.ts`). **Full history, no window.**
+    One hit per stored object: for a recurring event the next matching
+    occurrence (on the picked dates, if any), else the latest past one.
+    Substring, not FTS5, which would change matching to token-prefix.
+    `search_text` is NULL for rows synced before it shipped until their next
+    sync -- those just don't match.
+  Subscriptions are sent by the client (id + URL, so browser-only lists work)
+  and go through the same fetch cache and per-account cap as
+  `/api/subscriptions/events` (`ical/subscriptionCache.ts`). A feed that
+  fails or takes over 8s is named in `failed`; its fetch carries on. Feeds are
+  expanded over at most about 10 years, around today; `feedDates` says when
+  that cut a picked range short.
 - **ICS import** -- `POST /api/calendars/import/preview` `{ics, calendarId?}`
   then `POST /api/calendars/:id/import` `{ics, include?}` (positions from the
   preview; without it, everything that isn't a duplicate).

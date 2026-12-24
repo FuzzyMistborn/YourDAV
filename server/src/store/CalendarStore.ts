@@ -8,6 +8,14 @@ import type {
   UpdateCalendarInput,
 } from '@yourdav/shared'
 import type { DavContext } from '../dav/context.js'
+import type { DateFilter } from '../ical/eventTimes.js'
+
+/** What narrows an indexed search. */
+export interface SearchFilter {
+  /** Only these calendars; all of them when absent. */
+  calendarIds?: string[]
+  dates?: DateFilter
+}
 
 export interface ObjectRef {
   calendarId: string
@@ -45,7 +53,7 @@ export interface CalendarStore {
    * Returns one CalendarObject per matching stored object (one occurrence of
    * a recurring event, not every one); the caller sorts and caps.
    */
-  searchEvents?(ctx: DavContext, query: string, timeZone: string): Promise<CalendarObject[]>
+  searchEvents?(ctx: DavContext, query: string, timeZone: string, filter?: SearchFilter): Promise<CalendarObject[]>
   /**
    * Optional, for stores that cache: the next read of this calendar must go to
    * the server. Called after a write conflict proves the cached copy is stale.

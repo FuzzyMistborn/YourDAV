@@ -457,7 +457,16 @@
   "search": {
     "noMatches": "Aucun résultat",
     "placeholder": "Rechercher…",
-    "searching": "Recherche…"
+    "searching": "Recherche…",
+    "filters": "Filtres de recherche",
+    "from": "Du",
+    "to": "Au",
+    "calendars": "Calendriers",
+    "clearFilters": "Effacer les filtres",
+    "badRange": "La date de début est postérieure à la date de fin.",
+    "failed": "La recherche a échoué.",
+    "feedFailed": "Impossible de chercher dans {name}.",
+    "feedDates": "Abonnements cherchés du {from} au {to} seulement."
   },
   "settings": {
     "addressFormat": "Format d'adresse",

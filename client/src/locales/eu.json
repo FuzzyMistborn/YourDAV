@@ -457,7 +457,16 @@
   "search": {
     "noMatches": "Ez dago bat datorren ezer",
     "placeholder": "Bilatu gertaerak…",
-    "searching": "Bilatzen…"
+    "searching": "Bilatzen…",
+    "filters": "Bilaketa-iragazkiak",
+    "from": "Noiztik",
+    "to": "Noiz arte",
+    "calendars": "Egutegiak",
+    "clearFilters": "Garbitu iragazkiak",
+    "badRange": "Hasiera-data amaiera-dataren ondorengoa da.",
+    "failed": "Bilaketak huts egin du.",
+    "feedFailed": "Ezin izan da {name} egutegian bilatu.",
+    "feedDates": "Harpidetzak {from} eta {to} artean bakarrik bilatu dira."
   },
   "settings": {
     "addressFormat": "Helbide-formatua",
