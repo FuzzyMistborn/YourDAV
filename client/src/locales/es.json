@@ -566,5 +566,10 @@
     "thu": "Ju",
     "fri": "Vi",
     "sat": "Sá"
+  },
+  "quickAdd": {
+    "label": "Añadir rápido",
+    "placeholder": "Comida el viernes a las 12:00",
+    "failed": "No se pudo cargar el añadido rápido. Recarga la página e inténtalo de nuevo."
   }
 }

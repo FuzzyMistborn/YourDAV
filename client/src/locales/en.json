@@ -566,5 +566,10 @@
     "thu": "Th",
     "fri": "Fr",
     "sat": "Sa"
+  },
+  "quickAdd": {
+    "label": "Quick add",
+    "placeholder": "Lunch Friday 12pm",
+    "failed": "Couldn’t load quick add. Reload the page and try again."
   }
 }

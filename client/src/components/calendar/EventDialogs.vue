@@ -32,6 +32,14 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ error: [message: string]; notice: [message: string] }>()
 
+/** When a new event is, and its title if already known (quick add). */
+interface CreateSlot {
+  start: string
+  end: string
+  allDay: boolean
+  summary?: string
+}
+
 const calendarsStore = useCalendarsStore()
 const clipboardStore = useClipboardStore()
 const eventsStore = useEventsStore()
@@ -41,7 +49,7 @@ const { preferredDefaultCalendarId, calendarColors, isReadOnlyEvent, calendarNam
 
 const editingEvent = ref<CalendarObject | null>(null)
 const isCreating = ref(false)
-const createSlot = ref<{ start: string; end: string; allDay: boolean } | null>(null)
+const createSlot = ref<CreateSlot | null>(null)
 const detailEvent = ref<CalendarObject | null>(null)
 const detailPosition = ref<{ x: number; y: number } | null>(null)
 const confirmingDelete = ref<CalendarObject | null>(null)
@@ -483,7 +491,8 @@ function showDetail(event: CalendarObject, position: { x: number; y: number }): 
   detailPosition.value = position
 }
 
-function create(slot: { start: string; end: string; allDay: boolean }): void {
+function create(slot: CreateSlot): void {
+  closeDialogs()
   createSlot.value = slot
   isCreating.value = true
 }
@@ -528,6 +537,7 @@ defineExpose({ showDetail, create, onEventDrop, onEventResize })
     :initial-start="createSlot.start"
     :initial-end="createSlot.end"
     :initial-all-day="createSlot.allDay"
+    :initial-summary="createSlot.summary"
     @save="onCreateSave"
     @close="closeDialogs"
   />

@@ -566,5 +566,10 @@
     "thu": "Og",
     "fri": "Ol",
     "sat": "Lr"
+  },
+  "quickAdd": {
+    "label": "Gehitu azkar",
+    "placeholder": "Bazkaria Friday 12pm",
+    "failed": "Ezin izan da gehitze azkarra kargatu. Kargatu berriro orria eta saiatu berriz."
   }
 }

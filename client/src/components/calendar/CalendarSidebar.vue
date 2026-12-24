@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import type { CalendarObject } from '@yourdav/shared'
 import { ref } from 'vue'
+import type { QuickAddResult } from '../../lib/quickAdd.js'
 import { useEventsStore } from '../../stores/events.js'
 import { useCalendarsStore } from '../../stores/calendars.js'
 import { useNotificationsStore } from '../../stores/notifications.js'
@@ -9,6 +10,7 @@ import AppNavSwitcher from '../AppNavSwitcher.vue'
 import CalendarList from '../CalendarList.vue'
 import ImportDialog from '../ImportDialog.vue'
 import MiniMonth from '../MiniMonth.vue'
+import QuickAdd from '../QuickAdd.vue'
 import SearchBox from '../SearchBox.vue'
 import SidebarUser from '../SidebarUser.vue'
 import SubscriptionList from '../SubscriptionList.vue'
@@ -19,7 +21,12 @@ defineProps<{
   /** The date the main view shows, for the mini-month to follow. */
   focusDate: string | null
 }>()
-const emit = defineEmits<{ newEvent: []; navigate: [date: Date]; searchSelect: [event: CalendarObject] }>()
+const emit = defineEmits<{
+  newEvent: []
+  quickAdd: [result: QuickAddResult]
+  navigate: [date: Date]
+  searchSelect: [event: CalendarObject]
+}>()
 
 const calendarsStore = useCalendarsStore()
 const eventsStore = useEventsStore()
@@ -65,6 +72,8 @@ function onImported(): void {
         {{ $t('calendar.print') }}
       </button>
     </div>
+
+    <QuickAdd :disabled="!canCreate" @add="emit('quickAdd', $event)" />
 
     <MiniMonth
       :first-day="settingsStore.firstDay"

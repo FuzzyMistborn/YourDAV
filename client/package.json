@@ -12,6 +12,7 @@
   "dependencies": {
     "@fullcalendar/vue3": "^7.2.0",
     "@yourdav/shared": "*",
+    "chrono-node": "^2.10.3",
     "luxon": "^3.5.0",
     "pinia": "^4.1.1",
     "temporal-polyfill": "^1.0.9",
