@@ -212,6 +212,16 @@ export class DavCalendarStore implements CalendarStore {
     return results
   }
 
+  async listRawObjects(ctx: DavContext, calendarId: string): Promise<RawObjectWithHref[]> {
+    const client = await createClient(ctx)
+    const url = decodeUrlId(calendarId)
+    assertHrefSameHost(ctx.baseUrl, url)
+    const objects = await client.fetchCalendarObjects({ calendar: { url } })
+    return objects
+      .filter((obj): obj is typeof obj & { data: string; etag: string } => Boolean(obj.data && obj.etag))
+      .map((obj) => ({ href: obj.url, ics: obj.data, etag: obj.etag }))
+  }
+
   async getRawObject(ctx: DavContext, href: string): Promise<RawObject> {
     assertHrefSameHost(ctx.baseUrl, href)
     const client = await createClient(ctx)

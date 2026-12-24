@@ -295,7 +295,16 @@
     "result": "{imported} sur {total} événement importé. | {imported} sur {total} événements importés.",
     "skipped": "Événements ignorés car au-delà de la limite d'import du serveur : {skipped}.",
     "submit": "Importer",
-    "title": "Importer des événements"
+    "title": "Importer des événements",
+    "reading": "Lecture du fichier…",
+    "summary": "{selected} sur {total} sélectionnés",
+    "inCalendar": "Déjà dans le calendrier",
+    "inFile": "Répété dans le fichier",
+    "selectAll": "Tout sélectionner",
+    "overLimit": "{skipped} dépassent la limite d’importation du serveur et ne peuvent pas être importés.",
+    "submitCount": "Importer {n} événement | Importer {n} événements",
+    "duplicates": "{n} doublon ignoré. | {n} doublons ignorés.",
+    "previewFailed": "Impossible de lire le fichier."
   },
   "labels": {
     "chooseImage": "Veuillez choisir un fichier image",

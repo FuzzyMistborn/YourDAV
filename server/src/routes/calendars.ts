@@ -8,7 +8,14 @@ import type {
   UpdateCalendarInput,
   UpdateEventInput,
 } from '@yourdav/shared'
-import type { Calendar, CalendarObject, EventShift } from '@yourdav/shared'
+import type {
+  Calendar,
+  CalendarImportResult,
+  CalendarObject,
+  EventShift,
+  ImportPreview,
+  ImportPreviewEvent,
+} from '@yourdav/shared'
 import type { FastifyInstance, FastifyReply } from 'fastify'
 import ICAL from 'ical.js'
 import { DavAuthError } from '../dav/auth.js'
@@ -17,10 +24,11 @@ import { shareCalendar, ShareFailedError } from '../dav/sharing.js'
 import type { DavContext } from '../dav/context.js'
 import * as editScope from '../ical/editScope.js'
 import { mergeIcsObjects } from '../ical/exportIcs.js'
-import { splitImportIcsCapped } from '../ical/importIcs.js'
+import { eventIdentity, findDuplicates, storedUid, withUid } from '../ical/importDuplicates.js'
+import { splitImportIcsCapped, type ImportGroup } from '../ical/importIcs.js'
 import { DAV_WRITE_CONCURRENCY, mapConcurrent } from '../concurrency.js'
 import { config } from '../config.js'
-import { calendarObjectToIcs } from '../ical/mapper.js'
+import { calendarObjectToIcs, icsToCalendarObject } from '../ical/mapper.js'
 import { eventFieldsError, isString, timeRangeError } from '../ical/validate.js'
 import { decodeUrlId } from '../store/idCodec.js'
 import { EtagConflictError, ForbiddenError, WriteRefusedError } from '../store/errors.js'
@@ -145,6 +153,38 @@ async function createThen<T>(
       store.invalidate?.(dav, calendarId)
     }
     throw err
+  }
+}
+
+const IMPORT_BODY_LIMIT = 25 * 1024 * 1024
+
+/** The events of an uploaded file, or null (having already replied) if there are none to read. */
+function readImportFile(ics: unknown, reply: FastifyReply): { groups: ImportGroup[]; skipped: number } | null {
+  if (!isString(ics) || !ics) {
+    reply.code(400).send({ error: 'bad_request', message: 'ics is required' })
+    return null
+  }
+  let file: { groups: ImportGroup[]; skipped: number }
+  try {
+    file = splitImportIcsCapped(ics)
+  } catch {
+    reply.code(400).send({ error: 'bad_request', message: 'Could not parse ICS file' })
+    return null
+  }
+  if (file.groups.length === 0) {
+    reply.code(400).send({ error: 'bad_request', message: 'No events found in file' })
+    return null
+  }
+  return file
+}
+
+function previewEvent(group: ImportGroup): Omit<ImportPreviewEvent, 'index' | 'duplicate'> {
+  try {
+    const { summary, start, allDay, isRecurring } = icsToCalendarObject(group.ics, '', '', '')
+    return { summary, start, allDay, isRecurring }
+  } catch {
+    // Listed anyway: the server may still accept what can't be summarised.
+    return { summary: '', start: '', allDay: false, isRecurring: false }
   }
 }
 
@@ -435,49 +475,99 @@ export async function calendarRoutes(app: FastifyInstance): Promise<void> {
     },
   )
 
+  // What an import would do, without doing it. No calendarId means a new
+  // calendar, where only repeats within the file are duplicates.
+  app.post<{ Body: { ics: string; calendarId?: string } }>(
+    '/import/preview',
+    { bodyLimit: IMPORT_BODY_LIMIT },
+    async (req, reply) => {
+      const dav = requireSession(req, reply)
+      if (!dav) return
+      const calendarId = req.body?.calendarId
+      if (calendarId !== undefined) {
+        const calendars = await store.discoverCalendars(dav)
+        if (!calendars.some((c) => c.id === calendarId)) {
+          return reply.code(404).send({ error: 'not_found', message: 'Calendar not found' })
+        }
+      }
+      const file = readImportFile(req.body?.ics, reply)
+      if (!file) return
+
+      const existing = calendarId ? await store.listRawObjects(dav, calendarId) : []
+      const duplicates = findDuplicates(file.groups, existing.map((o) => o.ics))
+      const preview: ImportPreview = {
+        events: file.groups.map((group, index) => ({ index, ...previewEvent(group), duplicate: duplicates[index]! })),
+        skipped: file.skipped,
+      }
+      return reply.send(preview)
+    },
+  )
+
   // ICS exports of a few thousand events run well past Fastify's default
   // 1MB body limit; without this a large but legitimate import 413s before
   // the handler (and its maxImportEvents cap) ever runs.
-  app.post<{ Params: { id: string }; Body: { ics: string } }>(
+  app.post<{ Params: { id: string }; Body: { ics: string; include?: number[] } }>(
     '/:id/import',
-    { bodyLimit: 25 * 1024 * 1024 },
+    { bodyLimit: IMPORT_BODY_LIMIT },
     async (req, reply) => {
-    const dav = requireSession(req, reply)
-    if (!dav) return
-    if (!(await requireWritableCalendar(writable, dav, req.params.id, reply))) return
-
-    if (!isString(req.body?.ics) || !req.body.ics) {
-      return reply.code(400).send({ error: 'bad_request', message: 'ics is required' })
-    }
-
-    let icsGroups: string[]
-    let skipped: number
-    try {
-      ;({ groups: icsGroups, skipped } = splitImportIcsCapped(req.body.ics))
-    } catch {
-      return reply.code(400).send({ error: 'bad_request', message: 'Could not parse ICS file' })
-    }
-    if (icsGroups.length === 0) {
-      return reply.code(400).send({ error: 'bad_request', message: 'No events found in file' })
-    }
-
-    let imported = 0
-    await mapConcurrent(icsGroups, DAV_WRITE_CONCURRENCY, async (ics) => {
-      try {
-        await store.createObject(dav, req.params.id, ics)
-        imported++
-      } catch (err) {
-        req.log.warn({ err }, 'Failed to import one event from ICS file; continuing with the rest')
-      }
-    })
-    if (skipped > 0) req.log.warn({ skipped, limit: config.maxImportEvents }, 'ICS import hit MAX_IMPORT_EVENTS; events skipped')
-    // Nothing got in: check the calendar is still there and writable.
-    if (imported === 0 && icsGroups.length > 0) {
-      writable.forget(dav)
+      const dav = requireSession(req, reply)
+      if (!dav) return
       if (!(await requireWritableCalendar(writable, dav, req.params.id, reply))) return
-    }
-    return reply.send({ imported, total: icsGroups.length + skipped, skipped })
-  })
+
+      const include = req.body?.include
+      if (include !== undefined && !(Array.isArray(include) && include.every((i) => Number.isInteger(i)))) {
+        return reply.code(400).send({ error: 'bad_request', message: 'include must be a list of event positions' })
+      }
+      const file = readImportFile(req.body?.ics, reply)
+      if (!file) return
+      const { groups, skipped } = file
+
+      const existing = (await store.listRawObjects(dav, req.params.id)).map((o) => o.ics)
+      const duplicates = findDuplicates(groups, existing)
+      // Without a choice from the preview, leave the duplicates out.
+      const chosen = new Set(include ?? groups.flatMap((_, i) => (duplicates[i] ? [] : [i])))
+      const selected = groups.filter((_, i) => chosen.has(i))
+
+      // CalDAV allows one object per UID in a calendar, so a duplicate that is
+      // imported on purpose needs a new one.
+      const taken = new Set(existing.map((ics) => eventIdentity(ics)?.uid))
+      const writes = selected.map((group) => {
+        const own = storedUid(group.uid)
+        const uid = taken.has(own) ? crypto.randomUUID() : own
+        taken.add(uid)
+        return { ics: uid === group.uid ? group.ics : withUid(group.ics, uid), ownUid: uid === own }
+      })
+
+      let imported = 0
+      await mapConcurrent(writes, DAV_WRITE_CONCURRENCY, async ({ ics, ownUid }) => {
+        try {
+          try {
+            await store.createObject(dav, req.params.id, ics)
+          } catch (err) {
+            // Some servers refuse a UID that is in use elsewhere in the account.
+            if (!ownUid || !wasRefused(err)) throw err
+            await store.createObject(dav, req.params.id, withUid(ics, crypto.randomUUID()))
+          }
+          imported++
+        } catch (err) {
+          req.log.warn({ err }, 'Failed to import one event from ICS file; continuing with the rest')
+        }
+      })
+      if (skipped > 0) req.log.warn({ skipped, limit: config.maxImportEvents }, 'ICS import hit MAX_IMPORT_EVENTS; events skipped')
+      // Nothing got in: check the calendar is still there and writable.
+      if (imported === 0 && selected.length > 0) {
+        writable.forget(dav)
+        if (!(await requireWritableCalendar(writable, dav, req.params.id, reply))) return
+      }
+      const result: CalendarImportResult = {
+        imported,
+        total: selected.length + skipped,
+        skipped,
+        duplicates: duplicates.filter((d, i) => d && !chosen.has(i)).length,
+      }
+      return reply.send(result)
+    },
+  )
 
   app.put<{ Params: { id: string; uid: string }; Body: UpdateEventInput }>(
     '/:id/events/:uid',
