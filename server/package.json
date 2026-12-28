@@ -9,7 +9,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@fastify/rate-limit": "^11.3.0",
+    "@fastify/rate-limit": "^11.3.1",
     "@fastify/secure-session": "^8.4.2",
     "@fastify/static": "^11.0.0",
     "@touch4it/ical-timezones": "^1.9.0",
@@ -19,7 +19,7 @@
     "fastify": "^5.12.10",
     "ical.js": "^2.1.0",
     "luxon": "^3.5.0",
-    "tsdav": "^2.5.2",
+    "tsdav": "^2.5.3",
     "undici": "^8.14.1",
     "xml-js": "1.6.11"
   },
